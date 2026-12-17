@@ -22,54 +22,57 @@ enum SlackInbox {
         }
     }
 
-    static func fetch(owner: String, team: String, since: Date) async throws -> [InboxNotice] {
-        guard owner.wholeMatch(of: #/[UW][A-Z0-9]{7,30}/#) != nil,
-              team.wholeMatch(of: #/T[A-Z0-9]{7,30}/#) != nil else { throw Failure.account }
+    // Setup reads the signed-in account only. Access to messages is a separate choice.
+    static func identity() async throws -> (owner: String, team: String, name: String) {
+        try await withReader { try $0.account() }
+    }
+
+    private static func withReader<T: Sendable>(_ body: @escaping @Sendable (Reader) throws -> T) async throws -> T {
         let job = Task.detached(priority: .utility) {
             let reader = Reader()
             defer { reader.close() }
             do {
                 try reader.start()
-                guard let user = try reader.read(.profile, ["response_format": "detailed"]) as? String,
-                      user.components(separatedBy: "\n").first == "User ID: \(owner)",
-                      let spaces = try reader.read(.workspace, ["include_icon": false]) as? Object,
-                      spaces["ok"] as? Bool == true, let teams = spaces["teams"] as? [Object], teams.count == 1,
-                      teams[0]["id"] as? String == team,
-                      (spaces["response_metadata"] as? Object)?["next_cursor"] as? String == "" else {
-                    throw Failure.account
-                }
-                var notices = [String: InboxNotice]()
-                for dm in [true, false] {
-                    var args: Object = ["channel_types": dm ? "im,mpim" : "public_channel,private_channel",
-                                        "after": String(Int(since.timeIntervalSince1970)),
-                                        "content_types": "messages", "include_bots": false, "include_context": false,
-                                        "sort": "timestamp", "sort_dir": "desc", "response_format": "detailed",
-                                        "limit": 20]
-                    if dm { args["filters"] = "is:dm" }
-                    else { args["keywords"] = ["<@\(owner)>"] }
-                    for _ in 0..<4 {
-                        guard let page = try reader.read(.search, args) as? Object,
-                              let text = page["results"] as? String else { throw Failure.unexpected }
-                        let rows = text.components(separatedBy: "\n### Result ").dropFirst()
-                        guard !rows.isEmpty || text.localizedCaseInsensitiveContains("no results") else {
-                            throw Failure.unexpected
-                        }
-                        for row in rows {
-                            if let notice = parse(row, owner: owner, since: since, dm: dm) {
-                                notices[notice.id] = notice
-                            }
-                        }
-                        guard let paging = page["pagination_info"] as? String,
-                              let cursor = paging.firstMatch(of: #/\x60([a-zA-Z0-9+_=/.-]{1,512})\x60/#),
-                              args["cursor"] as? String != String(cursor.1) else { break }
-                        args["cursor"] = String(cursor.1)
-                    }
-                }
-                return notices.values.sorted { $0.date > $1.date }
+                return try body(reader)
             } catch let failure as Failure { throw failure }
             catch { throw Failure.unavailable }
         }
         return try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
+    }
+
+    static func fetch(owner: String, team: String, since: Date) async throws -> [InboxNotice] {
+        try await withReader { reader in
+            let account = try reader.account()
+            guard account.owner == owner, account.team == team else { throw Failure.account }
+            var notices = [String: InboxNotice]()
+            for dm in [true, false] {
+                var args: Object = ["channel_types": dm ? "im,mpim" : "public_channel,private_channel",
+                                    "after": String(Int(since.timeIntervalSince1970)),
+                                    "content_types": "messages", "include_bots": false, "include_context": false,
+                                    "sort": "timestamp", "sort_dir": "desc", "response_format": "detailed",
+                                    "limit": 20]
+                if dm { args["filters"] = "is:dm" }
+                else { args["keywords"] = ["<@\(owner)>"] }
+                for _ in 0..<4 {
+                    guard let page = try reader.read(.search, args) as? Object,
+                          let text = page["results"] as? String else { throw Failure.unexpected }
+                    let rows = text.components(separatedBy: "\n### Result ").dropFirst()
+                    guard !rows.isEmpty || text.localizedCaseInsensitiveContains("no results") else {
+                        throw Failure.unexpected
+                    }
+                    for row in rows {
+                        if let notice = parse(row, owner: owner, since: since, dm: dm) {
+                            notices[notice.id] = notice
+                        }
+                    }
+                    guard let paging = page["pagination_info"] as? String,
+                          let cursor = paging.firstMatch(of: #/\x60([a-zA-Z0-9+_=/.-]{1,512})\x60/#),
+                          args["cursor"] as? String != String(cursor.1) else { break }
+                    args["cursor"] = String(cursor.1)
+                }
+            }
+            return notices.values.sorted { $0.date > $1.date }
+        }
     }
 
     private static func parse(_ row: String, owner: String, since: Date, dm: Bool) -> InboxNotice? {
@@ -137,6 +140,31 @@ private extension SlackInbox {
         private var number = 0
         private var buffer = Data()
         private var thread = ""
+
+        func account() throws -> (owner: String, team: String, name: String) {
+            // Omitting user_id asks Slack for the connected user, never a searched profile.
+            guard let profile = try read(.profile, ["response_format": "detailed"]) as? String,
+                  let owner = profile.components(separatedBy: "\n").first?
+                    .wholeMatch(of: #/User ID: ([UW][A-Z0-9]{7,30})/#)?.1,
+                  owner != "USLACKBOT",
+                  let spaces = try read(.workspace, ["include_icon": false]) as? Object,
+                  spaces["ok"] as? Bool == true, let teams = spaces["teams"] as? [Object], teams.count == 1,
+                  let team = teams[0]["id"] as? String, team.wholeMatch(of: #/T[A-Z0-9]{7,30}/#) != nil,
+                  (spaces["response_metadata"] as? Object)?["next_cursor"] as? String == "" else {
+                throw Failure.account
+            }
+            let lines = profile.components(separatedBy: "\n")
+            for label in ["display name:", "real name:", "full name:", "name:"] {
+                guard let line = lines.first(where: { $0.lowercased().hasPrefix(label) }) else { continue }
+                let name = line.dropFirst(label.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty, name.count <= 60, name != owner, !LocalAgent.containsSecret(name),
+                      !["n/a", "none", "not set", "-"].contains(name.lowercased()),
+                      name.rangeOfCharacter(from: .controlCharacters) == nil,
+                      name.rangeOfCharacter(from: CharacterSet(charactersIn: "<>@")) == nil else { continue }
+                return (String(owner), team, name)
+            }
+            return (String(owner), team, "Slack account")
+        }
 
         func start() throws {
             let files = FileManager.default

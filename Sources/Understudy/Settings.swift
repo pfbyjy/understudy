@@ -3,265 +3,208 @@ import SwiftUI
 
 struct SetupView: View {
     @EnvironmentObject private var model: Coordinator
+    @ViewState private var registering = false
     @ViewState private var editing = false
-    @ViewState private var copied = false
-    @ViewState private var setupStarted = false
+    @ViewState private var installerID: String?
     @ViewState private var login = SMAppService.mainApp.status == .enabled
     @Environment(\.scenePhase) private var phase
-
     private var configured: Bool { !model.preferences.bot.isEmpty }
-    private var lead: LocalAgent { model.preferences.lead }
     private var connected: Bool { model.connection == "Connected" }
+    private var busy: Bool { model.setupStatus != nil }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if configured { settings } else { welcome }
+        VStack(alignment: .leading, spacing: 19) {
+            HStack(spacing: 13) {
+                UnderstudyMark(size: 46)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(configured ? "@\(model.preferences.name)" : "Understudy")
+                        .font(.system(size: 19, weight: .semibold)).tracking(-0.35).lineLimit(1)
+                    HStack(spacing: 5) {
+                        if configured {
+                            Image(systemName: connected ? "checkmark.circle.fill" : "exclamationmark.circle")
+                                .foregroundStyle(connected ? Color.good : Color.attention)
+                            Text(connected ? "Slack connected\(model.ownerName.map { " · " + $0 } ?? "")" : model.connection)
+                        } else {
+                            Text("Talk to your Mac agents in Slack.")
+                        }
+                    }.font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if connected, let link = model.preferences.slackLink {
+                    Link("Open Slack", destination: link).buttonStyle(.borderedProminent)
+                } else if configured {
+                    Button("Reconnect") { model.reconnect() }.disabled(model.connection == "Connecting")
+                }
+            }.padding(.horizontal, 3)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Personal agents").font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Button { Task { await model.refreshSetup() } } label: {
+                        Image(systemName: "arrow.clockwise").frame(width: 23, height: 21)
+                    }
+                    .disabled(model.checking || busy).help("Check agents again")
+                    .accessibilityLabel("Check agents again").buttonStyle(.plain)
+                }.padding(.horizontal, 3)
+                group {
+                    ForEach(LocalAgent.allCases) { agent in
+                        if agent != LocalAgent.allCases.first { Divider() }
+                        agentRow(agent)
+                    }
+                }
+            }
+            if configured { preferences } else { connect }
             if let problem = model.problem {
-                Label(problem, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(Color.attention).font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 24).padding(.bottom, 18)
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(Color.attention)
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(width: 460)
-        .background(.regularMaterial)
-        .tint(Color.violet)
+        .padding(.horizontal, 25).padding(.top, 9).padding(.bottom, 25)
+        .frame(width: 460).background(.regularMaterial).tint(Color.violet)
+        .onAppear {
+            if model.agentChecks.isEmpty { Task { await model.refreshSetup() } }
+        }
         .onChange(of: phase) { _, next in
             if next == .active { login = SMAppService.mainApp.status == .enabled }
         }
-        .sheet(isPresented: $editing) { ConnectionEditor().environmentObject(model) }
+        .sheet(isPresented: $editing) { ClaudeKeyView().environmentObject(model) }
+        .sheet(isPresented: $registering, onDismiss: {
+            if let id = installerID { Task { await model.setUpSlack(clientID: id) } }
+        }) {
+            WorkspaceSetup { id in
+                installerID = id
+                registering = false
+            }
+        }
     }
 
-    private var welcome: some View {
-        let agent = SetupHandoff.agent
-        return VStack(spacing: 15) {
-            UnderstudyMark(size: 72).shadow(color: Color.violet.opacity(0.24), radius: 20)
-            Text("Understudy").font(.system(size: 24, weight: .semibold)).tracking(-0.6)
-            Text("Talk to your Mac agents in Slack.").foregroundStyle(.secondary)
+    private func agentRow(_ agent: LocalAgent) -> some View {
+        let check = model.agentChecks[agent] ?? .checking
+        let current = model.preferences
+        let role = current.lead == agent ? "Coordinator" : current.helpers.contains(agent) ? "Helper" : "Off"
+        return HStack(spacing: 11) {
+            AgentMark(agent: agent, size: 30)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(agent.title).font(.system(size: 13, weight: .medium))
+                HStack(spacing: 5) {
+                    if check == .checking {
+                        ProgressView().controlSize(.mini)
+                    } else if check == .ready {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.good)
+                    }
+                    Text(check.label)
+                }.font(.caption).foregroundStyle(Color.subtle)
+            }
+            Spacer()
+            if agent == .claude, check == .needsKey || check == .unavailable {
+                Button(model.hasClaudeKey ? "Update key…" : "Add key…") { editing = true }
+                    .disabled(model.checking || busy)
+            }
+            if configured {
+                Picker(agent.title, selection: Binding(get: { role }, set: { value in
+                    var selected = current.helpers
+                    selected.remove(agent)
+                    if value == "Helper" { selected.insert(agent) }
+                    model.setAgents(lead: value == "Coordinator" ? agent : current.lead, helpers: selected)
+                })) {
+                    Text("Coordinator").tag("Coordinator").disabled(check != .ready)
+                    Text("Helper").tag("Helper").disabled(current.lead == agent || check != .ready)
+                    Text("Off").tag("Off").disabled(current.lead == agent)
+                }
+                .labelsHidden().frame(width: 119).controlSize(.regular)
+                .disabled(model.checking || (check != .ready && role == "Off"))
+                .help(current.lead == agent ? "Choose another coordinator to change this role." : "Set this agent’s role")
+            }
+        }
+    }
+
+    private var connect: some View {
+        VStack(spacing: 9) {
             Button {
-                if agent != nil && SetupHandoff.open() {
-                    setupStarted = true
+                if let id = installerID ?? Bundle.main.object(forInfoDictionaryKey: "UnderstudySlackClientID") as? String {
+                    Task { await model.setUpSlack(clientID: id) }
                 } else {
-                    NSPasteboard.general.clearContents()
-                    copied = NSPasteboard.general.setString(SetupHandoff.prompt, forType: .string)
+                    registering = true
                 }
             } label: {
-                Label(copied ? "Setup request copied" : agent.map { "Set up with \($0.title)" } ?? "Copy setup request",
-                      systemImage: copied ? "checkmark" : "sparkles")
-                    .frame(minWidth: 178)
+                HStack {
+                    if busy { ProgressView().controlSize(.small) }
+                    Text(model.setupStatus ?? "Connect Slack").fontWeight(.medium)
+                }.frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).controlSize(.large)
-            .keyboardShortcut(.defaultAction).padding(.top, 10)
-            if setupStarted || copied {
-                Text(copied ? "Paste into your personal agent." : "Continue in Terminal.")
+            .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
+            .disabled(model.checking || model.readyAgents.isEmpty || busy)
+            if !model.checking && model.readyAgents.isEmpty {
+                Text("Sign in to one agent, then check again.").font(.callout).foregroundStyle(.secondary)
+            } else if !busy, let agent = model.readyAgents.first, !model.checking {
+                Text("\(agent.title) will coordinate. You can change this later.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            Button("Manual setup") { editing = true }.buttonStyle(.link)
-        }.padding(.vertical, 49)
+        }
     }
 
-    private var settings: some View {
-        VStack(alignment: .leading, spacing: 21) {
-            HStack(spacing: 13) {
-                UnderstudyMark(size: 46)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("@\(model.preferences.name)").font(.system(size: 19, weight: .semibold))
-                        .lineLimit(1).truncationMode(.middle)
-                    HStack(spacing: 5) {
-                        Image(systemName: connected ? "checkmark.circle.fill" : "exclamationmark.circle")
-                            .foregroundStyle(connected ? Color.good : Color.attention)
-                        Text(connected ? "Connected to Slack" : model.connection)
-                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }.font(.callout)
-                }
-                Spacer()
-                if let link = model.preferences.slackLink {
-                    Link("Open Slack", destination: link)
-                        .buttonStyle(.borderedProminent).controlSize(.large)
-                }
-            }.padding(.horizontal, 3)
-            group("Personal agents") {
-                HStack {
-                    Label("Coordinator", systemImage: "person.crop.circle")
-                    Spacer()
-                    Picker("Coordinator", selection: Binding(get: { lead }, set: { agent in
-                        model.setAgents(lead: agent, helpers: model.preferences.helpers.subtracting([agent]))
-                    })) {
-                        ForEach(LocalAgent.allCases) { agent in
-                            Text(agent.title).tag(agent).disabled(availability(agent) != nil)
-                        }
-                    }.labelsHidden().fixedSize()
-                }
-                if let hint = availability(lead) {
-                    Text(hint).foregroundStyle(Color.attention).font(.callout)
-                }
-                Divider()
-                Text("Helpers").font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                ForEach(LocalAgent.allCases.filter { $0 != lead }) { agent in
-                    HStack(spacing: 9) {
-                        AgentMark(agent: agent, size: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(agent.title)
-                            if let hint = availability(agent) { Text(hint).font(.caption).foregroundStyle(.secondary) }
-                        }
-                        Spacer()
-                        Toggle(agent.title, isOn: Binding(get: { model.preferences.helpers.contains(agent) }, set: { enabled in
-                            var selected = model.preferences.helpers
-                            if enabled { selected.insert(agent) } else { selected.remove(agent) }
-                            model.setAgents(lead: lead, helpers: selected)
-                        })).labelsHidden()
-                        .disabled(availability(agent) != nil && !model.preferences.helpers.contains(agent))
-                    }
-                }
-            }
-            group("Connection") {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("My Slack mentions and DMs")
-                        Text(model.personalSlack ? model.inboxStatus : "Use the Slack account connected to Codex.")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer()
-                    Toggle("My Slack mentions and DMs", isOn: Binding(
-                        get: { model.personalSlack }, set: { model.setPersonalSlack($0) }
-                    )).labelsHidden()
-                }
-                Divider()
-                HStack {
-                    Text("Open at login")
-                    Spacer()
-                    Toggle("Open at login", isOn: Binding(get: { login }, set: { enabled in
-                        do {
-                            if enabled { try SMAppService.mainApp.register() }
-                            else { try SMAppService.mainApp.unregister() }
-                            login = SMAppService.mainApp.status == .enabled
-                            if enabled && !login { SMAppService.openSystemSettingsLoginItems() }
-                        } catch { model.problem = "Check Login Items in System Settings." }
-                    })).labelsHidden()
-                }
-            }
+    private var preferences: some View {
+        group {
             HStack {
-                Button("Edit connection…") { editing = true }.buttonStyle(.plain).foregroundStyle(Color.violet)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("My Slack mentions and DMs")
+                    Text(model.personalSlack ? model.inboxStatus : "Use the Slack account connected to Codex.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer()
-                if !connected { Button("Reconnect") { model.reconnect() } }
-            }.padding(.horizontal, 3)
-        }
-        .toggleStyle(.switch).controlSize(.small)
-        .padding(.horizontal, 25).padding(.top, 6).padding(.bottom, 23)
+                Toggle("My Slack mentions and DMs", isOn: Binding(
+                    get: { model.personalSlack }, set: { model.setPersonalSlack($0) }
+                )).labelsHidden()
+            }
+            Divider()
+            HStack {
+                Text("Open at login")
+                Spacer()
+                Toggle("Open at login", isOn: Binding(get: { login }, set: { enabled in
+                    do {
+                        if enabled { try SMAppService.mainApp.register() }
+                        else { try SMAppService.mainApp.unregister() }
+                        login = SMAppService.mainApp.status == .enabled
+                        if enabled && !login { SMAppService.openSystemSettingsLoginItems() }
+                    } catch { model.problem = "Check Login Items in System Settings." }
+                })).labelsHidden()
+            }
+        }.toggleStyle(.switch).controlSize(.small)
     }
 
-    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 13, weight: .semibold)).padding(.leading, 3)
-            VStack(alignment: .leading, spacing: 11, content: content)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(Color.paper.opacity(0.56), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hair))
-        }
-    }
-
-    private func availability(_ agent: LocalAgent) -> String? {
-        if !agent.installed { return "Not installed on this Mac" }
-        if agent == .claude && !model.hasClaudeKey { return "Edit the connection to add an API key." }
-        if agent == .codex && !Coordinator.availableAgents(hasClaudeKey: model.hasClaudeKey).contains(agent) {
-            return "Sign in to Codex on this Mac."
-        }
-        return nil
+    private func group<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 11, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+            .background(Color.paper.opacity(0.56), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hair))
     }
 }
 
-private struct ConnectionEditor: View {
+private struct ClaudeKeyView: View {
     @EnvironmentObject private var model: Coordinator
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var owner = ""
-    @ViewState private var botToken = ""
-    @ViewState private var appToken = ""
-    @ViewState private var claudeKey = ""
+    @ViewState private var key = ""
     @ViewState private var saving = false
-    @ViewState private var error: String?
-
-    private var configured: Bool { !model.preferences.bot.isEmpty }
-    private var incomplete: Bool {
-        clean(owner).isEmpty || (!configured && (clean(botToken).isEmpty || clean(appToken).isEmpty))
-    }
+    @ViewState private var failure: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text(configured ? "Edit connection" : "Connect Slack")
-                .font(.system(size: 19, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 12) {
-                GridRow {
-                    Text("Slack member ID")
-                    TextField("Slack member ID", text: $owner)
-                }
-                GridRow {
-                    Text("Bot token")
-                    SecureField("Bot token", text: $botToken, prompt: Text(configured ? "Saved" : "xoxb-…"))
-                }
-                GridRow {
-                    Text("App token")
-                    SecureField("App token", text: $appToken, prompt: Text(configured ? "Saved" : "xapp-…"))
-                }
-                GridRow {
-                    Text("Claude API key")
-                    SecureField("Claude API key", text: $claudeKey, prompt: Text(model.hasClaudeKey ? "Saved" : "Optional"))
-                }
-            }
-            .labelsHidden()
-            .textFieldStyle(.roundedBorder)
-            .controlSize(.large)
-            if let error {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if configured {
-                Text("Leave saved fields blank to keep them.")
-                    .font(.callout)
-                    .foregroundStyle(Color.subtle)
-            }
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Connect Claude Code").font(.headline)
+            SecureField("Anthropic API key", text: $key)
+            if let failure { Text(failure).foregroundStyle(Color.attention) }
             HStack {
-                if saving { ProgressView().controlSize(.small).accessibilityLabel("Connecting") }
+                if saving { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(configured ? "Save and reconnect" : "Connect") { save() }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(incomplete)
+                Button("Check and save") {
+                    saving = true
+                    Task {
+                        defer { saving = false; key = "" }
+                        do { try await model.saveClaude(key.trimmingCharacters(in: .whitespacesAndNewlines)); dismiss() }
+                        catch { failure = "Check your key and connection, then try again." }
+                    }
+                }.disabled(key.isEmpty).keyboardShortcut(.defaultAction)
             }
-        }
-        .padding(26)
-        .frame(width: 428)
-        .background(Color.rail)
-        .tint(Color.violet)
-        .disabled(saving)
-        .interactiveDismissDisabled(saving)
-        .onAppear { owner = model.preferences.owner }
-        .onDisappear {
-            botToken = ""
-            appToken = ""
-            claudeKey = ""
-        }
-    }
-
-    private func clean(_ value: String) -> String {
-        value.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func save() {
-        guard !saving, !incomplete else { return }
-        error = nil
-        saving = true
-        Task {
-            defer { saving = false }
-            do {
-                try await model.connect(owner: clean(owner), botToken: clean(botToken),
-                                        appToken: clean(appToken), claudeKey: clean(claudeKey))
-                dismiss()
-            } catch {
-                self.error = error.localizedDescription
-            }
-        }
+        }.padding(24).frame(width: 398).disabled(saving).interactiveDismissDisabled(saving)
     }
 }

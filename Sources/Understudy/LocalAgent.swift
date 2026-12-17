@@ -15,7 +15,7 @@ enum LocalAgent: String, Codable, CaseIterable, Sendable, Identifiable {
         }
     }
 
-    var executable: URL? {
+    private var executable: URL? {
         let files = FileManager.default
         let folders = [
             files.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin"),

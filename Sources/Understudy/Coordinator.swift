@@ -13,6 +13,9 @@ final class Coordinator: ObservableObject {
     var conversation: [OwnerTurn] { archive.conversation ?? [] }
     var notices: [InboxNotice] { archive.inbox ?? [] }
     var personalSlack: Bool { archive.personalSlack == true }
+    @Published private(set) var agentChecks: [LocalAgent: AgentCheck] = [:]
+    @Published private(set) var setupStatus: String?
+    @Published private(set) var ownerName: String?
     private var ownerJob: Task<Void, Never>?
     private var inboxJob: Task<Void, Never>?
     private var nextFetch = Date.distantPast
@@ -25,8 +28,8 @@ final class Coordinator: ObservableObject {
     private var jobs: [UUID: Task<Void, Never>] = [:]
     private var polls: [UUID: Date] = [:]
 
-    // Check only local prerequisites. A real request still verifies the agent's sign-in.
-    static func availableAgents(hasClaudeKey: Bool) -> [LocalAgent] {
+    // Offline CLI inventory. Setup checks each agent with a real turn.
+    static func installedAgents(hasClaudeKey: Bool) -> [LocalAgent] {
         LocalAgent.allCases.filter { agent in
             guard agent.installed else { return false }
             switch agent {
@@ -44,14 +47,6 @@ final class Coordinator: ObservableObject {
             (keys, archive) = try store.load()
             ready = true
             hasClaudeKey = keys.claude != nil
-            if start, preferences.bot.isEmpty, conversation.isEmpty, preferences.lead == Preferences().lead,
-               preferences.helpers == Preferences().helpers {
-                let available = Self.availableAgents(hasClaudeKey: hasClaudeKey)
-                if let first = available.first {
-                    archive.preferences.lead = first
-                    archive.preferences.helpers = Set(available.dropFirst())
-                }
-            }
             if start { reconnect() }
         } catch {
             problem = (error as? Notice)?.errorDescription ?? "Could not open the saved requests. Reopen Understudy."
@@ -62,7 +57,7 @@ final class Coordinator: ObservableObject {
                  start: Bool = true, coordinator: LocalAgent? = nil, helpers: Set<LocalAgent>? = nil,
                  personalSlack: Bool = false) async throws {
         guard ready else { throw Notice(problem ?? "Reopen Understudy.") }
-        let user = owner.trimmingCharacters(in: .whitespacesAndNewlines)
+        var user = owner.trimmingCharacters(in: .whitespacesAndNewlines)
         var next = keys
         if !botToken.isEmpty { next.bot = botToken.trimmingCharacters(in: .whitespacesAndNewlines) }
         if !appToken.isEmpty { next.app = appToken.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -72,10 +67,15 @@ final class Coordinator: ObservableObject {
         }
         let slack = SlackClient(botToken: next.bot, appToken: next.app)
         let account = try await slack.identity()
-        guard try await slack.member(user, team: account.team) else {
-            throw Notice("Enter the owner’s Slack member ID for this workspace.")
+        if user.isEmpty {
+            let signedIn = try await SlackInbox.identity()
+            guard signedIn.team == account.team else { throw Notice("Sign in to the same Slack workspace in Codex.") }
+            user = signedIn.owner
         }
-        // Local chat can start before Slack setup. Never rebind Slack work to a different account.
+        guard try await slack.member(user, team: account.team) else {
+            throw Notice("Choose a full member account in this Slack workspace.")
+        }
+        // Never rebind saved work to a different account.
         let firstConnection = preferences.bot.isEmpty && preferences.team.isEmpty && preferences.owner.isEmpty
             && archive.items.isEmpty && notices.isEmpty && conversation.allSatisfy { $0.source == nil }
         guard firstConnection || (preferences.team == account.team && preferences.owner == user &&
@@ -84,7 +84,10 @@ final class Coordinator: ObservableObject {
         }
         var settings = preferences
         if firstConnection {
-            let available = Self.availableAgents(hasClaudeKey: next.claude != nil)
+            if agentChecks.isEmpty || next.claude != keys.claude {
+                await checkAgents(claudeKey: next.claude)
+            }
+            let available = readyAgents
             if let coordinator { settings.lead = coordinator }
             else if !available.contains(settings.lead), let first = available.first { settings.lead = first }
             guard available.contains(settings.lead) else {
@@ -94,7 +97,7 @@ final class Coordinator: ObservableObject {
             if let helpers, !helpers.isSubset(of: eligible) {
                 throw Notice("Use installed helpers that are different from the coordinator. Claude Code needs an API key.")
             }
-            settings.helpers = helpers ?? settings.helpers.intersection(eligible)
+            settings.helpers = helpers ?? []
             if personalSlack && !available.contains(.codex) {
                 throw Notice("Sign in to Codex and connect Slack there before enabling personal Slack updates.")
             }
@@ -115,6 +118,8 @@ final class Coordinator: ObservableObject {
 
     func setAgents(lead: LocalAgent, helpers: Set<LocalAgent>) {
         let allowed = helpers.subtracting([lead])
+        guard (lead == preferences.lead || agentChecks[lead] == .ready),
+              allowed.subtracting(preferences.helpers).isSubset(of: readyAgents) else { return }
         if preferences.lead != lead || !preferences.helpers.isSubset(of: allowed) {
             ownerJob?.cancel()
         }
@@ -470,7 +475,7 @@ final class Coordinator: ObservableObject {
             var text: String?
             switch work.phase {
             case .planning:
-                let helpers = preferences.helpers.filter { $0.installed && ($0 != .claude || key != nil) }
+                let helpers = usableHelpers
                 let plan = try await Plan.make(work, helpers: helpers, claudeKey: key)
                 guard valid(work) else { return }
                 switch plan {
@@ -652,7 +657,7 @@ extension Coordinator {
     private func processTurn(_ original: OwnerTurn) async {
         var turn = original
         let lead = preferences.lead
-        let enabled = preferences.helpers.filter { $0.installed && ($0 != .claude || keys.claude != nil) }
+        let enabled = usableHelpers
         let claude = keys.claude
         if turn.lead != lead || turn.steps.contains(where: { !enabled.contains($0.agent) }) {
             turn.lead = lead
@@ -723,5 +728,80 @@ extension Coordinator {
         turn.nextAttempt = nil
         turn.pending = turn.source != nil
         saveTurn(turn)
+    }
+}
+
+extension Coordinator {
+    var checking: Bool { agentChecks.isEmpty || agentChecks.values.contains(.checking) }
+    var readyAgents: [LocalAgent] { LocalAgent.allCases.filter { agentChecks[$0] == .ready } }
+    private var usableHelpers: Set<LocalAgent> {
+        preferences.helpers.filter { agent in
+            if let result = agentChecks[agent], result != .checking { return result == .ready }
+            return agent.installed && (agent != .claude || keys.claude != nil)
+        }
+    }
+
+    func checkAgents(claudeKey: String? = nil) async {
+        guard ready, !agentChecks.values.contains(.checking) else { return }
+        let key = claudeKey ?? keys.claude
+        agentChecks = Dictionary(uniqueKeysWithValues: LocalAgent.allCases.map { ($0, .checking) })
+        await withTaskGroup(of: (LocalAgent, AgentCheck).self) { group in
+            for agent in LocalAgent.allCases {
+                let ownKey = agent == .claude ? key : nil
+                group.addTask {
+                    return (agent, await AgentCheck.check(agent, claudeKey: ownKey))
+                }
+            }
+            for await (agent, result) in group { agentChecks[agent] = result }
+        }
+    }
+
+    func refreshSetup() async {
+        guard ready, !agentChecks.values.contains(.checking), setupStatus == nil else { return }
+        async let checks: Void = checkAgents()
+        if let client, !preferences.owner.isEmpty {
+            ownerName = try? await client.displayName(preferences.owner, team: preferences.team)
+        }
+        await checks
+    }
+
+    func saveClaude(_ key: String) async throws {
+        guard ready, !checking, !key.isEmpty else { throw Notice("Wait for the agent checks to finish.") }
+        agentChecks[.claude] = .checking
+        let check = await AgentCheck.check(.claude, claudeKey: key)
+        agentChecks[.claude] = check
+        guard check == .ready else {
+            if keys.claude != nil { agentChecks[.claude] = await AgentCheck.check(.claude, claudeKey: keys.claude) }
+            throw Notice("Claude did not respond. Check the key and your connection.")
+        }
+        var next = keys
+        next.claude = key
+        try next.save()
+        keys = next
+        hasClaudeKey = true
+    }
+
+    func setUpSlack(clientID: String) async {
+        guard ready, preferences.bot.isEmpty, setupStatus == nil, !checking, !readyAgents.isEmpty else { return }
+        setupStatus = "Checking Slack"
+        problem = nil
+        defer { setupStatus = nil }
+        do {
+            // Optional account hint. The native Slack grant is authoritative even
+            // without Codex. No search, inbox permission or admin request here.
+            let account = readyAgents.contains(.codex) ? try? await SlackInbox.identity() : nil
+            setupStatus = "Waiting for Slack"
+            let grant = try await SlackSignIn.authorize(clientID: clientID, team: account?.team)
+            guard preferences.bot.isEmpty else { return }
+            setupStatus = "Connecting your agent"
+            let result = try await SlackInstaller.install(token: grant, expectedOwner: account?.owner,
+                                                         expectedTeam: account?.team, existingBot: nil)
+            try await connect(owner: result.owner, botToken: result.bot, appToken: result.app,
+                              claudeKey: "", coordinator: readyAgents.first, helpers: [])
+            SlackInstaller.finish(owner: preferences.owner, team: preferences.team)
+            ownerName = try? await client?.displayName(preferences.owner, team: preferences.team)
+        } catch {
+            problem = (error as? LocalizedError)?.errorDescription ?? "Couldn’t connect Slack. Try again."
+        }
     }
 }

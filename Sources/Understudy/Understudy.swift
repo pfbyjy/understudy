@@ -5,7 +5,8 @@ import SwiftUI
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 private struct Enrollment: Decodable {
-    let owner, bot, app: String
+    let owner: String?
+    let bot, app: String
     let claude: String?
     let coordinator: LocalAgent?
     let helpers: Set<LocalAgent>?
@@ -16,8 +17,6 @@ private struct Enrollment: Decodable {
 enum Understudy {
     @MainActor static func main() {
         switch CommandLine.arguments.dropFirst().first {
-        case "--setup-agent":
-            SetupHandoff.startInTerminal()
         case "--connect":
             Task { @MainActor in
                 do {
@@ -28,13 +27,13 @@ enum Understudy {
                     let model = Coordinator(start: false)
                     if let problem = model.problem { throw Notice(problem) }
                     if !model.preferences.bot.isEmpty {
-                        guard model.preferences.owner == input.owner else {
+                        guard input.owner == nil || model.preferences.owner == input.owner else {
                             throw Notice("This installation belongs to a different Slack user.")
                         }
                         print("Kept the existing Slack connection and settings. Use Settings to make changes.")
                         exit(0)
                     }
-                    try await model.connect(owner: input.owner, botToken: input.bot, appToken: input.app,
+                    try await model.connect(owner: input.owner ?? "", botToken: input.bot, appToken: input.app,
                                             claudeKey: input.claude ?? "", start: false,
                                             coordinator: input.coordinator, helpers: input.helpers,
                                             personalSlack: input.personalSlack == true)
@@ -53,7 +52,7 @@ enum Understudy {
             do {
                 let (keys, archive) = try Storage().load(readOnly: true)
                 let prefs = archive.preferences
-                let available = Coordinator.availableAgents(hasClaudeKey: keys.claude != nil)
+                let available = Coordinator.installedAgents(hasClaudeKey: keys.claude != nil)
                 print(prefs.bot.isEmpty ? "Slack setup needed" : "Saved Slack connection for @\(prefs.name)")
                 print("Local agents with required files:", available.isEmpty ? "none" : available.map(\.rawValue).joined(separator: ", "))
                 print("Coordinator", prefs.lead.title, "·", archive.items.count, "saved requests")

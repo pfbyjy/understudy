@@ -1,22 +1,10 @@
 # Set up Understudy for the Mac owner
 
-When the owner asks for setup, do the work on their Mac. The Mac window is for setup and settings. All requests, replies and decisions happen in Slack. Give the owner the Slack name and a link to any test you completed. Keep credentials out of chat, source, arguments and logs. Follow the owner's access rules. Stop for any consent or authentication only the owner can give.
+Do the work on the Mac. The owner should not have to find an ID or handle any secrets. Keep credentials out of chat, source, arguments, files and logs. Respect the owner's approval rules.
 
-1. Run `./scripts/setup.sh --status` in the owner's normal workspace and build wrapper. It leaves the app and its data alone. If there is a saved Slack connection, open Understudy with `./scripts/setup.sh`, check the account and go to step 5. Keep existing work and settings.
-2. For a new installation, check the Swift command line tools and at least one native agent. Codex needs its local sign-in, Antigravity uses Keychain and Claude Code needs an Anthropic API key for restricted mode. Prefer the owner's choice of coordinator. Use only helpers the owner permits.
-3. Confirm the signed-in owner and workspace. Reuse their existing Slack app if available. Otherwise, at https://api.slack.com/apps choose **Create New App → Paste a manifest**. Use `slack-manifest.json` with both names set to the owner's requested handle or their Slack username plus `.agent`. Install it in the correct workspace. Create an app token with only `connections:write`.
-4. If the owner started **Set up with** from the Mac window, keep Understudy open until you are ready to connect. Quit it only when safe. With the app closed, pipe one JSON object from the authorized credential source into `./scripts/setup.sh --connect`. This builds and installs the app if missing, saves the first connection and opens Understudy. If it must stay open, use the secure fields in **Manual setup**. Never put tokens in a prompt, argument or file.
-
-   | Field | Value |
-   | --- | --- |
-   | `owner`, `app`, `bot` | Signed-in owner's Slack member ID, app token and bot token from the same installation. |
-   | `claude` | Optional API key for Claude Code. |
-   | `coordinator` | Optional `codex`, `claude` or `agy`. The installer can choose a local agent. |
-   | `helpers` | Optional list of other agent names. Send `[]` to disable delegation. |
-   | `personalSlack` | Set to `true` only if the owner asked for their own mentions and DMs. By default this is off. |
-
-5. Check **Connected**, **Coordinator** and **Helpers**. Use **Edit connection** for repairs. Turn on **Open at login** or **My Slack mentions and DMs** only with the owner's permission. If personal Slack is on, check the sync time.
-6. With permission, invite the bot to a private test channel. Send a fictional task from a human account. Have it ask for one missing detail before drafting and reviewing. Reopen Understudy while the question is waiting and reply. Check the final text in that Slack thread and saved progress with `./scripts/setup.sh --status`. Approvals belong in the original channel thread. Only the owner can decide.
-7. If authorized, choose **Open Slack** and send a direct message from the owner's account to the coordinator. Ask how the fictional task went. Verify a private reply in Slack. Report which checks you could not run.
-
-Use [the guide](docs/guide.md) for troubleshooting. The Mac stores its own encrypted history. Never upload that history to the repo.
+1. Run `./scripts/setup.sh --status`. Keep an existing connection, saved work and agent choices. Use the owner's normal workspace and build wrapper. Run `./scripts/setup.sh` to install and open Understudy if needed. The Mac needs macOS 14 or later and Swift command line tools.
+2. Check the results in the window. Each installed agent must actually reply before it shows **Ready**. Codex needs its local sign-in, Antigravity uses Keychain and Claude Code needs an Anthropic API key in restricted mode. Help the owner connect a missing agent if requested. The first ready agent can coordinate. Enable only the helpers the owner wants.
+3. For a new account use **Connect Slack**. If the workspace has a registered Understudy Setup app, use its public client ID in the internal build via `UNDERSTUDY_SLACK_CLIENT_ID`. Never bundle a client secret. Otherwise use the workspace registration sheet with the owner's consent. Check for an existing installer first. The owner must review Slack permissions. Keep the normal admin rules in place.
+4. For an existing, owner-approved personal Slack app, reuse it. With Understudy closed, pipe a JSON object from the authorized credential source into `./scripts/setup.sh --connect`. The required fields are `app` and `bot`. The installer can discover the owner via the signed-in Codex Slack connection. If unavailable, supply `owner` from the verified owner profile. Optional fields are `claude`, `coordinator` (codex, claude or agy), `helpers` (list), and `personalSlack` (boolean). Send an empty helpers list to disable delegation.
+5. Confirm **Slack connected** and the expected handle. Enable personal Slack previews and login launch only if requested. Keep the Mac awake and signed in.
+6. With permission, try a fictional task from a real Slack account in a private test channel. Have the bot ask for a missing detail. Restart the app when idle, reply and check the result in the same thread and the saved steps with `./scripts/setup.sh --status`. Give the owner the Slack name, a link to the test, and any limits. Never upload the local history.

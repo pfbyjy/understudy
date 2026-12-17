@@ -15,20 +15,7 @@ bundle="$stage/Understudy.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp -X "$bin/Understudy" "$bundle/Contents/MacOS/Understudy"
 chmod +x "$bundle/Contents/MacOS/Understudy"
-
-# Keep the handoff in the signed bundle. Its working folder starts empty so the
-# agent doesn't inherit a project or access to the owner's entire home by default.
-cat > "$bundle/Contents/Resources/Setup.command" <<'COMMAND'
-#!/bin/sh
-set -eu
-cd "$(/usr/bin/dirname "$0")/../MacOS"
-launcher="$PWD/Understudy"
-work="$(/usr/bin/mktemp -d -t UnderstudySetup)"
-trap '/bin/rmdir "$work" 2>/dev/null || true' EXIT
-cd "$work"
-"$launcher" --setup-agent
-COMMAND
-chmod +x "$bundle/Contents/Resources/Setup.command"
+cp -X slack-manifest.json manager-manifest.json "$bundle/Contents/Resources/"
 
 if [ ! -f .build/Understudy.icns ] || [ scripts/Icon.swift -nt .build/Understudy.icns ]; then
     swift scripts/Icon.swift "$stage/Understudy.iconset"
@@ -52,9 +39,21 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>app.understudy.slack</string>
+        <key>CFBundleURLSchemes</key><array><string>understudy</string></array>
+    </dict></array>
 </dict>
 </plist>
 PLIST
+
+# An internal build can carry the public Slack OAuth client identifier.
+# No Slack secret belongs in the bundle.
+if [ -n "${UNDERSTUDY_SLACK_CLIENT_ID:-}" ]; then
+    printf '%s\n' "$UNDERSTUDY_SLACK_CLIENT_ID" | grep -Eq '^[0-9]{1,32}\.[0-9]{1,32}$' || exit 1
+    plutil -insert UnderstudySlackClientID -string "$UNDERSTUDY_SLACK_CLIENT_ID" "$bundle/Contents/Info.plist"
+fi
 
 # Finder may add either attribute on network drives. Both prevent signing.
 for attr in com.apple.FinderInfo com.apple.ResourceFork; do
