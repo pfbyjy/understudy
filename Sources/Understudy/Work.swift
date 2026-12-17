@@ -44,6 +44,21 @@ struct Work: Identifiable, Codable {
     let root: String
     let user: String
     let title: String
+    // Older requests stored a clipped title. The complete first message remains in the thread.
+    var heading: String {
+        let text = (sources.first?.text ?? title).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let boundary = text.range(of: #"[.!?](?:\s|$)|\n"#, options: .regularExpression) {
+            let first = text[...boundary.lowerBound]
+            if (10...85).contains(first.count) { return String(first).trimmingCharacters(in: .newlines) }
+        }
+        guard text.count > 85 else { return text }
+        let prefix = text.prefix(84)
+        if let end = prefix.lastIndex(where: \.isWhitespace), prefix[..<end].count >= 35 {
+            return String(prefix[..<end]) + "…"
+        }
+        return String(prefix) + "…"
+    }
+    var requesterName: String?
     var lead: LocalAgent
     var history: [Update] = []
     var steps: [Step] = []

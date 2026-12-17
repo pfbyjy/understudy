@@ -326,7 +326,7 @@ private struct TaskDetail: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(item.title.displayText)
+                    Text(item.heading.displayText)
                         .font(.system(size: 22, weight: .semibold))
                         .textSelection(.enabled)
                     HStack {
@@ -336,6 +336,10 @@ private struct TaskDetail: View {
                             Text("Slack")
                         }
                         Text("·")
+                        if let name = item.requesterName {
+                            Text(name.displayText).lineLimit(1)
+                            Text("·")
+                        }
                         Text(item.lead.title)
                         Text("·")
                         Text(item.code).monospaced().textSelection(.enabled)
@@ -437,10 +441,11 @@ struct WorkspaceView: View {
     }
     @ViewState private var selection: Selection?
     @ViewState private var search = ""
+    @ViewState private var promptCopied = false
 
     private var matches: [Work] {
         model.items.filter { item in
-            search.isEmpty || item.title.displayText.localizedCaseInsensitiveContains(search) ||
+            search.isEmpty || (item.sources.first?.text ?? item.title).displayText.localizedCaseInsensitiveContains(search) ||
                 item.code.localizedCaseInsensitiveContains(search)
         }.sorted { $0.updated > $1.updated }
     }
@@ -538,7 +543,7 @@ struct WorkspaceView: View {
                 .foregroundStyle(selection == .request(item.id) ? Color.primary : item.phase.tint)
                 .frame(width: 16, height: 17)
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.title.displayText).fontWeight(.medium).lineLimit(1)
+                Text(item.heading.displayText).fontWeight(.medium).lineLimit(1)
                 Text(item.currentState).foregroundStyle(.secondary).font(.system(size: 11)).lineLimit(1)
             }
         }
@@ -548,7 +553,7 @@ struct WorkspaceView: View {
     private var empty: some View {
         ContentUnavailableView {
             if model.preferences.bot.isEmpty {
-                Label("Connect Understudy to Slack", systemImage: "bubble.left.and.bubble.right")
+                Label("Ask your agent to finish setup", systemImage: "bubble.left.and.bubble.right")
             } else if model.connection == "Connected" {
                 Label("Ready for the first request", systemImage: "tray")
             } else {
@@ -556,7 +561,7 @@ struct WorkspaceView: View {
             }
         } description: {
             if model.preferences.bot.isEmpty {
-                Text("Your team can mention your agent in Slack. Follow each request and approve sensitive work here.")
+                Text(model.problem ?? "Your personal agent can set up Slack on this Mac.")
             } else if model.connection == "Connected" {
                 Text("Invite @\(model.preferences.name) to an internal Slack channel. Mention it there to start a task.")
             } else {
@@ -564,8 +569,14 @@ struct WorkspaceView: View {
             }
         } actions: {
             if model.preferences.bot.isEmpty {
-                Button("Set up Slack") { selection = .setup(.slack) }
-                    .buttonStyle(.borderedProminent)
+                Button(promptCopied ? "Copied" : "Copy setup request") {
+                    NSPasteboard.general.clearContents()
+                    promptCopied = NSPasteboard.general.setString(
+                        "Set up https://github.com/pfbyjy/understudy on this Mac, connect it to my Slack and check that it works.",
+                        forType: .string)
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Connect manually") { selection = .setup(.slack) }
             } else if model.connection != "Connected" {
                 Button("Reconnect") { model.reconnect() }
             }

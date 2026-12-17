@@ -113,6 +113,18 @@ final class SlackClient: @unchecked Sendable {
         return user
     }
 
+    func displayName(_ id: String, team: String) async throws -> String? {
+        guard let info = try await userInfo(id, team: team), let profile = info["profile"] as? Object else {
+            return nil
+        }
+        for key in ["display_name", "real_name"] {
+            if let name = profile[key] as? String, !name.isEmpty {
+                return String(name.filter { !$0.isNewline }.prefix(55))
+            }
+        }
+        return nil
+    }
+
     private func installation() async throws -> (team: String, bot: String, name: String, app: String) {
         let auth = try await call("auth.test")
         guard let team = auth["team_id"] as? String, team.hasPrefix("T"),

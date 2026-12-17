@@ -50,6 +50,11 @@ final class Coordinator: ObservableObject {
             throw Notice("Saved requests belong to a different owner or Slack app. Use the original account.")
         }
         var settings = preferences
+        if preferences.bot.isEmpty {
+            let available = LocalAgent.allCases.filter { $0.installed && ($0 != .claude || next.claude != nil) }
+            if !available.contains(settings.lead), let first = available.first { settings.lead = first }
+            settings.helpers = settings.helpers.intersection(available).subtracting([settings.lead])
+        }
         settings.owner = user
         settings.team = account.team
         settings.bot = account.bot
@@ -222,8 +227,8 @@ final class Coordinator: ObservableObject {
                 let state = work.delivery == nil || work.phase == .failed ? work.phase.rawValue : "Sending reply"
                 let next = work.steps.first(where: { $0.result == nil })?.agent.title
                 let agent = work.phase == .working ? next ?? work.lead.title : work.lead.title
-                let title = work.user == event.user ? "\n\(work.title)" : ""
-                return "\(work.code)  ·  \(state)  ·  \(agent)\(title)"
+                let label = work.user == event.user ? work.heading : "Team request"
+                return "\(label)\n\(state)  ·  \(agent)  ·  \(work.code)"
             }.joined(separator: "\n\n")
             notify(event, summary.isEmpty ? "No matching requests." : summary)
         } else if matches.count == 1, let work = matches.first {
@@ -346,6 +351,10 @@ final class Coordinator: ObservableObject {
                     }
                 }
                 return
+            }
+            if work.requesterName == nil {
+                work.requesterName = try? await client.displayName(work.user, team: work.team)
+                guard valid(work) else { return }
             }
             if work.phase == .queued || work.phase == .scheduled && work.delivery == nil {
                 work.wake = nil
