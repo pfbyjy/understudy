@@ -12,7 +12,7 @@ struct WorkspaceSetup: View {
 
     private let bundledID = Bundle.main.object(forInfoDictionaryKey: "UnderstudySlackClientID") as? String
     private var busy: Bool { model.setupStatus != nil }
-    private var ready: Bool { !model.checking && !model.readyAgents.isEmpty && !busy }
+    private var ready: Bool { !model.checking && model.setupIssue == nil && !busy }
     private var registering: Bool { step != .connect }
 
     var body: some View {
@@ -58,14 +58,9 @@ struct WorkspaceSetup: View {
                 }
             }
             .controlSize(.large)
-            if let error {
-                Text(error).font(.callout).foregroundStyle(Color.attention)
+            if let message = model.setupIssue ?? error {
+                Text(message).font(.callout).foregroundStyle(Color.attention)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if !model.checking && model.readyAgents.isEmpty {
-                Text("Sign in to one agent, then check again.").font(.callout).foregroundStyle(.secondary)
-            } else if !registering, !busy, let agent = model.readyAgents.first, !model.checking {
-                Text("\(agent.title) will coordinate. You can change this later.")
-                    .font(.callout).foregroundStyle(.secondary)
             }
         }
     }

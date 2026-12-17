@@ -83,7 +83,7 @@ struct Preferences: Codable {
         return URL(string: "slack://user?team=\(team)&id=\(bot)")
     }
     var lead = LocalAgent.codex
-    var helpers: Set<LocalAgent> = [.claude, .agy]
+    var helpers: Set<LocalAgent> = []
 }
 
 struct Archive: Codable {

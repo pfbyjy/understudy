@@ -36,8 +36,11 @@ struct SetupView: View {
                 }
             }.padding(.horizontal, 3)
             VStack(alignment: .leading, spacing: 8) {
+                coordinatorPicker
+                    .padding(.horizontal, 3).padding(.bottom, 6)
                 HStack {
-                    Text(configured ? "Coordinator" : "Personal agents").font(.system(size: 13, weight: .semibold))
+                    Text("Subagents").font(.system(size: 13, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
                     Button { Task { await model.refreshSetup() } } label: {
                         Image(systemName: "arrow.clockwise").frame(width: 23, height: 21)
@@ -46,13 +49,7 @@ struct SetupView: View {
                     .accessibilityLabel("Check agents again").buttonStyle(.plain)
                 }.padding(.horizontal, 3)
                 group {
-                    if configured {
-                        coordinatorPicker
-                        Divider()
-                        Text("Helpers").font(.system(size: 13, weight: .semibold))
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    ForEach(LocalAgent.allCases.filter { !configured || $0 != model.preferences.lead }) { agent in
+                    ForEach(LocalAgent.allCases) { agent in
                         agentRow(agent)
                     }
                 }
@@ -75,24 +72,26 @@ struct SetupView: View {
     }
 
     private var coordinatorPicker: some View {
-        let agent = model.preferences.lead
-        return HStack(spacing: 11) {
-            AgentMark(agent: agent, size: 30)
-            Picker("Coordinator", selection: Binding(
-                get: { model.preferences.lead },
-                set: { model.chooseCoordinator($0) }
-            )) {
-                ForEach(LocalAgent.allCases) { choice in
-                    Text(choice.title).tag(choice).disabled(model.agentChecks[choice] != .ready)
-                }
-            }
-            .labelsHidden().frame(width: 153)
-            .disabled(model.checking)
-            .help("Choose the one agent that coordinates Slack requests")
+        HStack {
+            Text("Coordinator").font(.system(size: 13, weight: .semibold))
             Spacer()
-            readiness(agent)
-            keyButton(agent)
-        }
+            if !configured && (model.checking || model.readyAgents.isEmpty) {
+                Text(model.checking ? "Checking agents…" : "No agents ready")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Picker("Coordinator", selection: Binding(
+                    get: { model.preferences.lead },
+                    set: { model.chooseCoordinator($0) }
+                )) {
+                    ForEach(LocalAgent.allCases) { choice in
+                        Text(choice.title).tag(choice).disabled(model.agentChecks[choice] != .ready)
+                    }
+                }
+                .labelsHidden().frame(width: 175)
+                .disabled(model.checking || busy)
+                .help("Choose the agent that coordinates Slack requests")
+            }
+        }.frame(minHeight: 24)
     }
 
     private func readiness(_ agent: LocalAgent) -> some View {
@@ -124,14 +123,13 @@ struct SetupView: View {
             }
             Spacer()
             keyButton(agent)
-            if configured {
-                Toggle("Use \(agent.title) as a helper", isOn: Binding(
-                    get: { model.preferences.helpers.contains(agent) },
-                    set: { model.setHelper(agent, enabled: $0) }
-                ))
-                .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                .disabled(model.checking || (model.agentChecks[agent] != .ready && !model.preferences.helpers.contains(agent)))
-            }
+            Toggle("Use \(agent.title) as a subagent", isOn: Binding(
+                get: { model.preferences.helpers.contains(agent) },
+                set: { model.setHelper(agent, enabled: $0) }
+            ))
+            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            .disabled(busy || model.checking ||
+                      (model.agentChecks[agent] != .ready && !model.preferences.helpers.contains(agent)))
         }
     }
 

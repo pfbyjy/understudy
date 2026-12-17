@@ -93,11 +93,10 @@ final class Coordinator: ObservableObject {
             guard available.contains(settings.lead) else {
                 throw Notice("Install and sign in to the coordinator on this Mac. Claude Code needs an API key.")
             }
-            let eligible = Set(available).subtracting([settings.lead])
-            if let helpers, !helpers.isSubset(of: eligible) {
-                throw Notice("Use installed helpers that are different from the coordinator. Claude Code needs an API key.")
+            if let helpers { settings.helpers = helpers }
+            guard settings.helpers.isSubset(of: available) else {
+                throw Notice("Check that each enabled subagent is ready.")
             }
-            settings.helpers = helpers ?? []
             if personalSlack && !available.contains(.codex) {
                 throw Notice("Sign in to Codex and connect Slack there before enabling personal Slack updates.")
             }
@@ -122,27 +121,27 @@ final class Coordinator: ObservableObject {
     }
 
     func setHelper(_ agent: LocalAgent, enabled: Bool) {
-        guard agent != preferences.lead, enabled != preferences.helpers.contains(agent) else { return }
+        guard enabled != preferences.helpers.contains(agent) else { return }
         var helpers = preferences.helpers
         if enabled { helpers.insert(agent) } else { helpers.remove(agent) }
         setAgents(lead: preferences.lead, helpers: helpers)
     }
 
     private func setAgents(lead: LocalAgent, helpers: Set<LocalAgent>) {
-        let allowed = helpers.subtracting([lead])
-        guard (lead == preferences.lead || agentChecks[lead] == .ready),
-              allowed.subtracting(preferences.helpers).isSubset(of: readyAgents) else { return }
-        if preferences.lead != lead || !preferences.helpers.isSubset(of: allowed) {
+        guard setupStatus == nil, !checking,
+              lead == preferences.lead || agentChecks[lead] == .ready,
+              helpers.subtracting(preferences.helpers).isSubset(of: readyAgents) else { return }
+        if preferences.lead != lead || !preferences.helpers.isSubset(of: helpers) {
             ownerJob?.cancel()
         }
         for work in items where !work.phase.closed && work.phase != .paused {
-            if lead != work.lead || work.steps.contains(where: { !allowed.contains($0.agent) }) {
+            if lead != work.lead || work.steps.contains(where: { !helpers.contains($0.agent) }) {
                 pause(work.id)
             }
         }
         commit {
             $0.preferences.lead = lead
-            $0.preferences.helpers = allowed
+            $0.preferences.helpers = helpers
         }
     }
 
@@ -746,6 +745,24 @@ extension Coordinator {
 extension Coordinator {
     var checking: Bool { agentChecks.isEmpty || agentChecks.values.contains(.checking) }
     var readyAgents: [LocalAgent] { LocalAgent.allCases.filter { agentChecks[$0] == .ready } }
+    // Before the first Slack connection, use a ready default only when the current
+    // choice cannot run. A connected workspace never changes coordinators on its own.
+    private func selectInitialCoordinator() {
+        guard preferences.bot.isEmpty, agentChecks[preferences.lead] != .ready,
+              let first = readyAgents.first else { return }
+        chooseCoordinator(first)
+    }
+
+    var setupIssue: String? {
+        guard !checking else { return nil }
+        if readyAgents.isEmpty { return "Sign in to one agent, then check again." }
+        if agentChecks[preferences.lead] != .ready { return "Choose a ready coordinator." }
+        if !preferences.helpers.isSubset(of: readyAgents) {
+            return "Turn off unavailable subagents or check them again."
+        }
+        return nil
+    }
+
     private var usableHelpers: Set<LocalAgent> {
         preferences.helpers.filter { agent in
             if let result = agentChecks[agent], result != .checking { return result == .ready }
@@ -775,6 +792,7 @@ extension Coordinator {
             ownerName = try? await client.displayName(preferences.owner, team: preferences.team)
         }
         await checks
+        selectInitialCoordinator()
     }
 
     func saveClaude(_ key: String) async throws {
@@ -791,10 +809,12 @@ extension Coordinator {
         try next.save()
         keys = next
         hasClaudeKey = true
+        selectInitialCoordinator()
     }
 
     func setUpSlack(clientID: String) async {
-        guard ready, preferences.bot.isEmpty, setupStatus == nil, !checking, !readyAgents.isEmpty else { return }
+        guard ready, preferences.bot.isEmpty, setupStatus == nil, !checking, setupIssue == nil else { return }
+        let roles = preferences
         setupStatus = "Checking Slack"
         problem = nil
         defer { setupStatus = nil }
@@ -809,7 +829,7 @@ extension Coordinator {
             let result = try await SlackInstaller.install(token: grant, expectedOwner: account?.owner,
                                                          expectedTeam: account?.team, existingBot: nil)
             try await connect(owner: result.owner, botToken: result.bot, appToken: result.app,
-                              claudeKey: "", coordinator: readyAgents.first, helpers: [])
+                              claudeKey: "", coordinator: roles.lead, helpers: roles.helpers)
             SlackInstaller.finish(owner: preferences.owner, team: preferences.team)
             ownerName = try? await client?.displayName(preferences.owner, team: preferences.team)
         } catch {

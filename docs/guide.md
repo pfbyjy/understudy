@@ -10,9 +10,13 @@ Your Mac or Mac mini runs the agents. Understudy saves completed steps and check
 
 ## Set up your Mac
 
-Open Understudy. It asks each available agent for a short reply. This uses a small amount of your agent quota. The first agent that replies successfully in the list can coordinate. Choose **Connect Slack**. If your workspace is ready, macOS opens Slack sign-in. Review Slack’s permissions. Once Slack connects, choose **Open Slack**.
+Open Understudy. It asks each available agent for a short reply. This uses a small amount of your agent quota. Codex and Antigravity use their local sign-ins. Claude Code needs an Anthropic API key in restricted mode. The circular arrow checks all three again.
 
-Choose one agent in **Coordinator**. Use the switches under **Helpers** for the other agents. When you change coordinators, the previous one turns off until you enable it again. Codex and Antigravity use their local sign-ins. Claude Code needs an Anthropic API key in restricted mode. The circular arrow checks all three again. Changing the coordinator or turning off a helper pauses affected work.
+1. Pick one ready agent in **Coordinator**. You can use Claude Code or Antigravity without installing Codex.
+2. Under **Subagents**, turn on any agents you want to take assignments. You can choose none, all three, or just the coordinator. Each assignment runs separately.
+3. Choose **Connect Slack**. If your workspace is ready, macOS opens Slack sign-in. Review Slack’s permissions. Once Slack connects, choose **Open Slack**.
+
+Understudy saves your choices on this Mac before you connect Slack. Changing the coordinator keeps your subagent choices. Changing the coordinator or turning off a subagent pauses affected work.
 
 Keep your Mac signed in, awake and online. You can close the window. Click the theater masks in the menu bar and choose **Settings** to reopen it. Understudy has no Dock icon. Choose **Open at login** if this Mac should start Understudy when you sign in.
 
@@ -32,7 +36,7 @@ Slack Socket Mode uses an outbound connection. There is no public server, tunnel
 
 To include recent Slack updates in your private answers, turn on **My Slack mentions and DMs** in Understudy. This uses the Slack connection in the signed-in Codex app. It checks the owner and workspace. The Mac checks for recent mentions and incoming messages about every three minutes. The first check looks back one day. A message in this feed never starts work or grants permission. You can still talk to the coordinator in Slack with this setting off.
 
-The Mac keeps up to 150 notification previews for up to seven days. The coordinator can use up to 30 recent notices, your recent conversation and a sample of work when you ask a question. Your selected coordinator can send this information to its model provider. Helper assignments exclude your inbox. Turning the feed off removes its local previews. It leaves your past conversation and replies intact.
+The Mac keeps up to 150 notification previews for up to seven days. The coordinator can use up to 30 recent notices, your recent conversation and a sample of work when you ask a question. Your selected coordinator can send this information to its model provider. Subagent assignments exclude your inbox. Turning the feed off removes its local previews. It leaves your past conversation and replies intact.
 
 ## Try a channel request
 
@@ -44,7 +48,7 @@ Mention the actual app from Slack’s picker. For example, send “@understudy.a
 | Pause, continue or stop | Mention it in the original thread with `pause`, `resume` or `cancel`. You can also add the task code from status. |
 | Start later | Start the request with `in 15 minutes, ` and describe the work. |
 
-Channel status is visible only to the person who asked. The owner can see progress across requests. Each other person sees their own requests. Understudy keeps conversations separate by requester and thread. Each plan can contain up to three ordered helper steps. Later steps can use earlier results.
+Channel status is visible only to the person who asked. The owner can see progress across requests. Each other person sees their own requests. Understudy keeps conversations separate by requester and thread. Each plan can contain up to three ordered subagent steps. Later steps can use earlier results.
 
 ## Access and limits
 
@@ -52,4 +56,4 @@ Channel status is visible only to the person who asked. The owner can see progre
 - This version works with text and the Slack context you enable. It does not open Slack files, browse your Mac, read company repositories, log in to other services or take outside actions. Approval covers a text draft in that thread only.
 - Understudy checks for common secrets and sensitive topics. These checks can miss things. Keep private data and credentials out of requests. Local agents can send text to their model providers and use your account quota.
 - The Mac stores tokens and an encryption key in the login keychain. The encrypted request history stays in `~/Library/Application Support/Understudy`. Slack and the model providers have their own retention rules.
-- To check setup and saved progress from Terminal, run `./scripts/setup.sh --status` in this folder. It shows the saved connection, local agents, task codes and helper progress. A saved connection does not confirm live access. Check the app for current Slack status.
+- To check setup and saved progress from Terminal, run `./scripts/setup.sh --status` in this folder. It shows the saved connection, local agents, task codes and subagent progress. A saved connection does not confirm live access. Check the app for current Slack status.

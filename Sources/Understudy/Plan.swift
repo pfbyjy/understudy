@@ -30,6 +30,7 @@ enum Plan {
     When they reply, use the earlier request and their answer together. Do not ask again.
     Answer simple questions directly. For work that benefits from helpers or when the requester names
     helpers, delegate one to three distinct steps in execution order. Use only IDs in enabled.
+    If your own ID is enabled, you can assign it a separate helper turn like any other agent.
     Claude or Claude Code means claude. Agy or Antigravity means agy. Codex means codex.
     Honor the requested sequence. Each helper sees earlier results. If a requested helper is missing,
     explain that briefly instead of silently substituting. Do not supply step results or metadata.
@@ -38,8 +39,8 @@ enum Plan {
 
     private static let helping = policy + """
 
-    Complete only the assignment using the conversation and earlier results. Return your contribution
-    to the coordinator as plain text under 3500 characters. Do not ask another helper to do it.
+    You are a helper for this turn. Complete only the assignment using the conversation and earlier results.
+    Return your contribution to the coordinator as plain text under 3500 characters. Do not delegate.
     """
 
     private static let finishing = policy + """
@@ -64,6 +65,7 @@ enum Plan {
             "enabled": enabled.map(\.rawValue).sorted(),
             "completed": work.steps.filter { $0.result != nil }.map { ["task": $0.task, "result": $0.result ?? ""] }
         ]
+        if !enabled.isEmpty { input["coordinator"] = work.lead.rawValue }
         input["assignment"] = assignment
         let data = try JSONSerialization.data(withJSONObject: input, options: [.withoutEscapingSlashes])
         guard data.count <= 100_000 else { throw LocalAgent.Failure.invalidInput }
