@@ -76,18 +76,36 @@ enum Understudy {
     }
 }
 
+@MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
+    var openWindow: OpenWindowAction?
+
     // Closing Settings must leave the menu bar and Slack connection running.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    // A menu bar app has no Dock tile to restore a closed window. Handle Finder reopens too.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard let openWindow else { return true }
+        showSettings(using: openWindow)
+        return false
+    }
+}
+
+@MainActor
+private func showSettings(using openWindow: OpenWindowAction) {
+    openWindow(id: "settings")
+    NSApp.activate()
 }
 
 private struct UnderstudyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var model = Coordinator()
 
     var body: some Scene {
         Window("Understudy", id: "settings") {
             SetupView().environmentObject(model)
+                .onAppear { delegate.openWindow = openWindow }
         }
         .windowResizability(.contentSize)
         .windowToolbarStyle(.unified(showsTitle: false))
@@ -110,8 +128,7 @@ private struct MenuItems: View {
             Link("Open Slack", destination: link)
         }
         Button("Settings…") {
-            openWindow(id: "settings")
-            NSApp.activate()
+            showSettings(using: openWindow)
         }.keyboardShortcut(",")
         Divider()
         Button("Quit Understudy") { NSApp.terminate(nil) }
