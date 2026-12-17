@@ -10,7 +10,7 @@ Your Mac or Mac mini runs the agents. Understudy saves completed steps and check
 
 ## Set up your Mac
 
-Open Understudy. It asks each available agent for a short reply. This uses a small amount of your agent quota. The first agent that replies successfully in the list can coordinate. Choose **Connect Slack** and review Slack’s permissions. Once Slack connects, choose **Open Slack**.
+Open Understudy. It asks each available agent for a short reply. This uses a small amount of your agent quota. The first agent that replies successfully in the list can coordinate. Choose **Connect Slack**. If your workspace is ready, macOS opens Slack sign-in. Review Slack’s permissions. Once Slack connects, choose **Open Slack**.
 
 Choose one agent in **Coordinator**. Use the switches under **Helpers** for the other agents. When you change coordinators, the previous one turns off until you enable it again. Codex and Antigravity use their local sign-ins. Claude Code needs an Anthropic API key in restricted mode. The circular arrow checks all three again. Changing the coordinator or turning off a helper pauses affected work.
 
@@ -18,9 +18,11 @@ Keep your Mac signed in, awake and online. You can close the window and use the 
 
 ### First setup for a workspace
 
-The [Slack installer](https://docs.slack.dev/app-management/add-to-slack/) is for internal use. Register Understudy Setup once with the workspace’s permission. In the setup window, review Slack’s form and copy the public Client ID from Basic Information. Use **Paste Client ID** to continue. This belongs to the installer. No one needs to type a personal Slack ID. If your sign-in requires a separate website, a workspace admin can [register the installer](https://api.slack.com/apps) with [this manifest](../manager-manifest.json).
+Register [Understudy Setup](https://docs.slack.dev/app-management/add-to-slack/) once per workspace. It can create and install your personal agent. Your workspace’s app approval rules apply.
 
-For an internal Mac build, set `UNDERSTUDY_SLACK_CLIENT_ID` to that public ID before running `./scripts/setup.sh` on a new Mac. Then the owner can go straight to Slack consent. Never put a Slack secret in a build. The installer can create and install personal agent apps. Slack’s workspace approval rules still apply. The app keeps the installer grant only in memory.
+**Connect Slack** opens a prefilled Slack form in your default browser. If you use another browser for Slack, choose **… → Copy Setup Link** and open the link there. Select your workspace and review the app. After you create it, copy the public **Client ID** from **Basic Information**. Return to Understudy and choose **Paste Client ID** to start Slack sign-in. Keep your client secret private.
+
+If someone already registered Understudy Setup, choose **… → Use Existing Setup** and use its public Client ID. You can correct an ID after a failed sign-in with **… → Change Client ID**. For an internal build, set `UNDERSTUDY_SLACK_CLIENT_ID` to this public ID before building. This lets everyone with that build skip registration and go straight to Slack consent. The app keeps the installer grant only in memory.
 
 For existing personal bots, ask your agent to reuse the connection with the [setup steps](../AGENTS.md). A local build uses an ad hoc signature. Keychain may ask for access again after a rebuild.
 

@@ -3,9 +3,7 @@ import SwiftUI
 
 struct SetupView: View {
     @EnvironmentObject private var model: Coordinator
-    @ViewState private var registering = false
     @ViewState private var editing = false
-    @ViewState private var installerID: String?
     @ViewState private var login = SMAppService.mainApp.status == .enabled
     @Environment(\.scenePhase) private var phase
     private var configured: Bool { !model.preferences.bot.isEmpty }
@@ -58,7 +56,7 @@ struct SetupView: View {
                     }
                 }
             }
-            if configured { preferences } else { connect }
+            if configured { preferences } else { WorkspaceSetup() }
             if let problem = model.problem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(Color.attention)
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -73,14 +71,6 @@ struct SetupView: View {
             if next == .active { login = SMAppService.mainApp.status == .enabled }
         }
         .sheet(isPresented: $editing) { ClaudeKeyView().environmentObject(model) }
-        .sheet(isPresented: $registering, onDismiss: {
-            if let id = installerID { Task { await model.setUpSlack(clientID: id) } }
-        }) {
-            WorkspaceSetup { id in
-                installerID = id
-                registering = false
-            }
-        }
     }
 
     private var coordinatorPicker: some View {
@@ -140,31 +130,6 @@ struct SetupView: View {
                 ))
                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
                 .disabled(model.checking || (model.agentChecks[agent] != .ready && !model.preferences.helpers.contains(agent)))
-            }
-        }
-    }
-
-    private var connect: some View {
-        VStack(spacing: 9) {
-            Button {
-                if let id = installerID ?? Bundle.main.object(forInfoDictionaryKey: "UnderstudySlackClientID") as? String {
-                    Task { await model.setUpSlack(clientID: id) }
-                } else {
-                    registering = true
-                }
-            } label: {
-                HStack {
-                    if busy { ProgressView().controlSize(.small) }
-                    Text(model.setupStatus ?? "Connect Slack").fontWeight(.medium)
-                }.frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
-            .disabled(model.checking || model.readyAgents.isEmpty || busy)
-            if !model.checking && model.readyAgents.isEmpty {
-                Text("Sign in to one agent, then check again.").font(.callout).foregroundStyle(.secondary)
-            } else if !busy, let agent = model.readyAgents.first, !model.checking {
-                Text("\(agent.title) will coordinate. You can change this later.")
-                    .font(.callout).foregroundStyle(.secondary)
             }
         }
     }

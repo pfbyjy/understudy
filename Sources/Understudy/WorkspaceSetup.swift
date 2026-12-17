@@ -1,76 +1,128 @@
+import AppKit
 import SwiftUI
-import WebKit
 
-/// Used only when the workspace has not provided the public setup app ID.
+/// Registration is a public Slack link. Only the subsequent system sign-in handles OAuth.
 struct WorkspaceSetup: View {
-    let onReady: (String) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @ViewState private var pageError: String?
-    @ViewState private var pasteError = false
-    @ViewState private var finished = false
+    @EnvironmentObject private var model: Coordinator
+    @ViewState private var step = Step.connect
+    @ViewState private var installerID: String?
+    @ViewState private var error: String?
 
-    private var size: CGSize {
-        let screen = (NSApp.mainWindow?.screen ?? NSScreen.main)?.visibleFrame.size
-            ?? CGSize(width: 960, height: 690)
-        return CGSize(width: min(880, screen.width - 60), height: min(660, screen.height - 100))
-    }
+    private enum Step { case connect, browser, copied, existing }
+
+    private let bundledID = Bundle.main.object(forInfoDictionaryKey: "UnderstudySlackClientID") as? String
+    private var busy: Bool { model.setupStatus != nil }
+    private var ready: Bool { !model.checking && !model.readyAgents.isEmpty && !busy }
+    private var registering: Bool { step != .connect }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 14) {
-                UnderstudyMark(size: 36)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Set up this Slack workspace")
-                        .font(.system(size: 17, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                    Text("Understudy Setup can create and install its own agent apps. Your Slack admin’s rules still apply.")
-                        .foregroundStyle(Color.bodyInk).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(20)
-            Divider()
-            if let url = Self.creationURL, pageError == nil {
-                SlackRegistrationPage(url: url, error: $pageError)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                VStack(spacing: 13) {
-                    Text(pageError ?? "The Slack setup file is missing or unreadable. Reinstall Understudy.")
-                        .multilineTextAlignment(.center)
-                    if pageError != nil {
-                        Button("Try again") { pageError = nil }
-                    }
-                }
-                .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            Divider()
-            HStack(spacing: 12) {
-                Text(pasteError
-                     ? "Copy the public Client ID from Basic Information. It has two numbers separated by a dot."
-                     : "Review the app in Slack. Copy its public Client ID from Basic Information or use the ID your admin gave you.")
-                    .foregroundStyle(pasteError ? Color.attention : Color.bodyInk)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 9) {
+            if registering {
+                Text(instructions)
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Paste Client ID", action: pasteID)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(finished)
             }
-            .padding(18)
+            HStack(spacing: 8) {
+                if registering {
+                    Button("Back") { move(to: .connect) }
+                        .keyboardShortcut(.cancelAction)
+                }
+                Button(action: continueSetup) {
+                    HStack(spacing: 6) {
+                        if busy { ProgressView().controlSize(.small) }
+                        Text(model.setupStatus ?? (registering ? "Paste Client ID" : "Connect Slack"))
+                            .fontWeight(.medium)
+                        if !busy && !registering && installerID == nil && bundledID == nil {
+                            Image(systemName: "arrow.up.right").font(.callout)
+                        }
+                    }.frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                .disabled(!ready)
+                if bundledID == nil && !busy {
+                    Menu {
+                        if step != .existing {
+                            Button(installerID == nil ? "Use Existing Setup…" : "Change Client ID…") {
+                                move(to: .existing)
+                            }
+                        }
+                        if registering || installerID != nil {
+                            Button("Open Slack Setup in Browser", action: openRegistration)
+                        }
+                        Button("Copy Setup Link", action: copyRegistration)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuIndicator(.hidden).fixedSize().disabled(!ready)
+                    .accessibilityLabel("Slack setup options").help("Slack setup options")
+                }
+            }
+            .controlSize(.large)
+            if let error {
+                Text(error).font(.callout).foregroundStyle(Color.attention)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !model.checking && model.readyAgents.isEmpty {
+                Text("Sign in to one agent, then check again.").font(.callout).foregroundStyle(.secondary)
+            } else if !registering, !busy, let agent = model.readyAgents.first, !model.checking {
+                Text("\(agent.title) will coordinate. You can change this later.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
-        .frame(width: size.width, height: size.height)
-        .font(.system(size: 13)).foregroundStyle(Color.titleInk)
-        .background(Color.paper).tint(Color.violet)
     }
 
-    private func pasteID() {
-        guard !finished else { return }
-        guard let value = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              value.wholeMatch(of: #/[0-9]{1,32}\.[0-9]{1,32}/#) != nil else {
-            pasteError = true
+    private var instructions: String {
+        switch step {
+        case .browser: return "Create Understudy Setup in Slack. Copy the Client ID from Basic Information, then return here."
+        case .copied: return "Link copied. Open it in the browser you use for Slack. Create Understudy Setup and copy the Client ID from Basic Information."
+        case .existing: return "Copy the public Client ID for your workspace’s Understudy Setup app."
+        case .connect: return ""
+        }
+    }
+
+    private func move(to next: Step) {
+        step = next
+        error = nil
+        model.problem = nil
+    }
+
+    private func continueSetup() {
+        guard ready else { return }
+        if registering {
+            // A user action is required to read the clipboard. Never display its contents.
+            guard let value = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  value.wholeMatch(of: #/[0-9]{1,32}\.[0-9]{1,32}/#) != nil else {
+                error = "Copy the Client ID in Slack. It has two numbers separated by a dot."
+                return
+            }
+            installerID = value
+        }
+        guard let id = installerID ?? bundledID else { return openRegistration() }
+        move(to: .connect)
+        Task { await model.setUpSlack(clientID: id) }
+    }
+
+    private func openRegistration() {
+        guard let url = Self.creationURL else { return missingManifest() }
+        guard NSWorkspace.shared.open(url) else {
+            error = "Couldn’t open your browser. Choose Copy Setup Link in Slack setup options."
             return
         }
-        finished = true
-        onReady(value)
+        move(to: .browser)
+    }
+
+    private func copyRegistration() {
+        guard let url = Self.creationURL else { return missingManifest() }
+        let board = NSPasteboard.general
+        board.clearContents()
+        guard board.setString(url.absoluteString, forType: .string) else {
+            error = "Couldn’t copy the Slack setup link. Try again."
+            return
+        }
+        move(to: .copied)
+    }
+
+    private func missingManifest() {
+        error = "The Slack setup file is missing or unreadable. Reinstall Understudy."
     }
 
     private static let creationURL: URL? = {
@@ -82,72 +134,4 @@ struct WorkspaceSetup: View {
         else { return nil }
         return URL(string: "https://api.slack.com/apps?new_app=1&manifest_json=" + encoded)
     }()
-}
-
-/// Slack handles sign-in and review. There is no script bridge or access to the page contents.
-private struct SlackRegistrationPage: NSViewRepresentable {
-    let url: URL
-    @Binding var error: String?
-
-    func makeCoordinator() -> Navigation { Navigation(error: $error) }
-
-    func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        let page = WKWebView(frame: .zero, configuration: config)
-        page.navigationDelegate = context.coordinator
-        page.load(URLRequest(url: url))
-        return page
-    }
-
-    func updateNSView(_ page: WKWebView, context: Context) {}
-
-    static func dismantleNSView(_ page: WKWebView, coordinator: Navigation) {
-        page.navigationDelegate = nil
-        page.stopLoading()
-    }
-
-    @MainActor
-    final class Navigation: NSObject, WKNavigationDelegate {
-        @Binding var error: String?
-        init(error: Binding<String?>) { _error = error }
-
-        private func permitted(_ url: URL?) -> Bool {
-            guard let url, url.scheme == "https", let host = url.host?.lowercased(),
-                  url.user == nil, url.password == nil, url.port == nil || url.port == 443 else { return false }
-            return host == "slack.com" || host.hasSuffix(".slack.com")
-        }
-
-        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard let frame = action.targetFrame, !action.shouldPerformDownload else { return .cancel }
-            guard permitted(action.request.url) else {
-                if frame.isMainFrame { error = "This sign-in leaves Slack. Ask your admin for the public Client ID." }
-                return .cancel
-            }
-            return .allow
-        }
-
-        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-            guard permitted(response.response.url), response.canShowMIMEType else {
-                if response.isForMainFrame { error = "Slack could not show the setup page." }
-                return .cancel
-            }
-            return .allow
-        }
-
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError failure: Error) {
-            failed(failure)
-        }
-
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError failure: Error) {
-            failed(failure)
-        }
-
-        private func failed(_ failure: Error) {
-            if (failure as? URLError)?.code != .cancelled && error == nil {
-                error = "Couldn’t load Slack. Check your connection or use your admin’s public Client ID."
-            }
-        }
-    }
 }
