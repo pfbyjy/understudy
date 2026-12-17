@@ -61,8 +61,11 @@ enum LocalAgent: String, Codable, CaseIterable, Sendable, Identifiable {
 
         let files = FileManager.default
         let home = files.homeDirectoryForCurrentUser
-        let root = files.temporaryDirectory.resolvingSymlinksInPath()
+        // sandbox-exec matches the canonical path, including /private on macOS.
+        guard let path = realpath(files.temporaryDirectory.path, nil) else { throw Failure.unavailable }
+        let root = URL(fileURLWithPath: String(cString: path), isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        free(path)
         let work = root.appendingPathComponent("work", isDirectory: true)
         defer { try? files.removeItem(at: root) }
         do {
@@ -187,11 +190,15 @@ enum LocalAgent: String, Codable, CaseIterable, Sendable, Identifiable {
         return """
         (version 1)
         (allow default)
-        (deny file-read* file-write* (with no-report) (with errno ENOENT))
-        (allow file-read* (subpath "/System/Library") (subpath "/usr/lib") (subpath "/usr/share")
-          (subpath "/private/var/db/timezone") (literal "/private/etc/localtime")
-          (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/etc/ssl/cert.pem")
-          (literal "/dev/random") (literal "/dev/urandom") \(try literals(reads)))
+        (deny file-write* (with no-report) (with errno ENOENT))
+        (deny file-read* (with no-report) (with errno ENOENT)
+          (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp")
+          (subpath "/private/var/folders") (subpath "/private/var/root")
+          (subpath "/Applications") (subpath "/opt") (subpath "/usr/local")
+          (subpath "/Library/Keychains") (subpath "/private/var/log")
+          (subpath "/Library/Application Support") (subpath "/private/var/tmp")
+          (subpath \(try Self.quote(FileManager.default.homeDirectoryForCurrentUser.path))))
+        (allow file-read* \(try literals(reads)))
         (allow file-read-metadata \(try literals(metadata.sorted())))
         (allow file-read* file-write* (subpath \(try Self.quote(root.path))) (literal "/dev/null"))
         (deny process-exec)
