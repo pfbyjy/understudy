@@ -3,6 +3,9 @@ import Foundation
 struct SlackEvent: Sendable, Codable, Equatable {
     let team, channel, root, ts, user, text: String
     let hasFiles: Bool
+
+    // Keep ordinary DMs together. A reply in an explicit thread stays there.
+    var replyThread: String? { channel.hasPrefix("D") && root == ts ? nil : root }
 }
 
 private typealias Object = [String: Any]
@@ -376,10 +379,10 @@ final class SlackClient: @unchecked Sendable {
                 "mrkdwn": false, "parse": "none", "link_names": false]
     }
 
-    func post(channel: String, root: String, text: String, id: UUID, mention: String? = nil) async throws -> String {
-        guard isTime(root) else { throw SlackError("Invalid Slack thread.") }
+    func post(channel: String, root: String?, text: String, id: UUID, mention: String? = nil) async throws -> String {
+        guard root.map(isTime) ?? channel.hasPrefix("D") else { throw SlackError("Invalid Slack thread.") }
         var body = try message(channel: channel, text: text, mention: mention)
-        body["thread_ts"] = root
+        if let root { body["thread_ts"] = root }
         body["client_msg_id"] = id.uuidString.lowercased()
         body["unfurl_links"] = false
         body["unfurl_media"] = false

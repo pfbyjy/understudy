@@ -1,11 +1,11 @@
 # Understudy
 
-Give your coworkers one Slack name for the personal agents on your Mac or Mac mini.
+Talk to your coordinator in a Slack DM. Coworkers can mention it in a channel and get the answer in the same thread. Your Mac or Mac mini runs the agents.
 
 **Tell your agent**
 
 ```text
-Set up https://github.com/pfbyjy/understudy on this Mac, connect it to my Slack and check that it works.
+Set up https://github.com/pfbyjy/understudy/tree/meji/mac-app on this Mac, connect it to my Slack and check that it works.
 ```
 
-[Agent setup](AGENTS.md) · [How it works and what it can access](docs/guide.md)
+[How it works and what it can access](docs/guide.md)

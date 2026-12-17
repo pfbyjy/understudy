@@ -67,7 +67,6 @@ struct Work: Identifiable, Codable {
     var wake: Date?
     var revision = 0
     var approved = false
-    var link: URL? { URL(string: "slack://channel?team=\(team)&id=\(channel)&message=\(root)") }
     mutating func note(_ author: String, _ text: String) {
         history.append(Update(author: author, text: text))
         updated = Date()
@@ -79,6 +78,10 @@ struct Preferences: Codable {
     var team = ""
     var bot = ""
     var name = ""
+    var slackLink: URL? {
+        guard !team.isEmpty, !bot.isEmpty else { return nil }
+        return URL(string: "slack://user?team=\(team)&id=\(bot)")
+    }
     var lead = LocalAgent.codex
     var helpers: Set<LocalAgent> = [.claude, .agy]
 }
@@ -90,7 +93,6 @@ struct Archive: Codable {
     var conversation: [OwnerTurn]?
     var inbox: [InboxNotice]?
     var inboxSince: Date?
-    var caughtUp: Date?
     var personalSlack: Bool?
 }
 
@@ -106,9 +108,4 @@ struct OwnerTurn: Codable, Identifiable {
     var pending = false
     var nextAttempt: Date?
     var attempts = 0
-    var activity: String {
-        if answer != nil { return pending ? "Sending to Slack" : "" }
-        if let step = steps.first(where: { $0.result == nil }) { return "\(step.agent.title) is working" }
-        return steps.isEmpty ? "Thinking" : "Checking the result"
-    }
 }

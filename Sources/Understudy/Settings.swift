@@ -1,182 +1,160 @@
+import ServiceManagement
 import SwiftUI
-
-private struct SlackGlyph: View {
-    let color: Color
-
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 12).fill(color.opacity(0.11))
-            ForEach(0..<4, id: \.self) { index in
-                ZStack {
-                    Capsule().frame(width: 11, height: 5).offset(x: -6, y: -3)
-                    Circle().frame(width: 5, height: 5).offset(x: -3, y: -9)
-                }
-                .rotationEffect(.degrees(Double(index) * 90))
-            }
-            .foregroundStyle(color)
-        }
-        .frame(width: 44, height: 44)
-        .accessibilityHidden(true)
-    }
-}
 
 struct SetupView: View {
     @EnvironmentObject private var model: Coordinator
     @ViewState private var editing = false
+    @ViewState private var copied = false
+    @ViewState private var setupStarted = false
+    @ViewState private var login = SMAppService.mainApp.status == .enabled
+    @Environment(\.scenePhase) private var phase
 
     private var configured: Bool { !model.preferences.bot.isEmpty }
     private var lead: LocalAgent { model.preferences.lead }
     private var connected: Bool { model.connection == "Connected" }
-    private var helpers: [LocalAgent] { LocalAgent.allCases.filter { $0 != lead } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            account
-            if configured {
-                Toggle(isOn: Binding(get: { model.personalSlack }, set: { model.setPersonalSlack($0) })) {
-                    Text("My Slack mentions and DMs").font(.system(size: 13, weight: .medium))
-                    Text(model.personalSlack ? model.inboxStatus : "Use the Slack account connected to Codex.")
-                        .font(.system(size: 12)).foregroundStyle(Color.subtle)
-                }.toggleStyle(.switch)
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                heading("Coordinator")
-                coordinator
-                if let hint = availability(lead) {
-                    Label(hint, systemImage: "exclamationmark.triangle")
-                        .font(.callout)
-                        .foregroundStyle(Color.subtle)
-                }
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                heading("Helpers")
-                ForEach(helpers) { agent in helper(agent) }
-            }
+        VStack(spacing: 0) {
+            if configured { settings } else { welcome }
             if let problem = model.problem {
                 Label(problem, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(Color.attention).font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
-                    .font(.callout)
-            } else if model.items.contains(where: { !$0.phase.closed && $0.phase != .paused }) {
-                Text("Changing the coordinator or turning off a helper pauses affected requests.")
-                    .font(.callout)
-                    .foregroundStyle(Color.subtle)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 24).padding(.bottom, 18)
             }
         }
-        .padding(.horizontal, 30)
-        .padding(.vertical, 26)
-        .frame(width: 460, alignment: .leading)
-        .foregroundStyle(Color.titleInk)
-        .background(Color.rail)
+        .frame(width: 460)
+        .background(.regularMaterial)
         .tint(Color.violet)
-        .sheet(isPresented: $editing) {
-            ConnectionEditor()
-                .environmentObject(model)
+        .onChange(of: phase) { _, next in
+            if next == .active { login = SMAppService.mainApp.status == .enabled }
         }
+        .sheet(isPresented: $editing) { ConnectionEditor().environmentObject(model) }
     }
 
-    private func heading(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 14, weight: .semibold))
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    private var account: some View {
-        HStack(spacing: 13) {
-            SlackGlyph(color: Color.violet)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(configured ? "@\(model.preferences.name)" : "Slack")
-                    .font(.system(size: 19, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(connected ? Color.good : configured ? Color.attention : .subtle)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                    Text(configured ? "Slack · \(model.connection)" : "Not connected")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.subtle)
-                        .fixedSize(horizontal: false, vertical: true)
+    private var welcome: some View {
+        let agent = SetupHandoff.agent
+        return VStack(spacing: 15) {
+            UnderstudyMark(size: 72).shadow(color: Color.violet.opacity(0.24), radius: 20)
+            Text("Understudy").font(.system(size: 24, weight: .semibold)).tracking(-0.6)
+            Text("Talk to your Mac agents in Slack.").foregroundStyle(.secondary)
+            Button {
+                if agent != nil && SetupHandoff.open() {
+                    setupStarted = true
+                } else {
+                    NSPasteboard.general.clearContents()
+                    copied = NSPasteboard.general.setString(SetupHandoff.prompt, forType: .string)
                 }
+            } label: {
+                Label(copied ? "Setup request copied" : agent.map { "Set up with \($0.title)" } ?? "Copy setup request",
+                      systemImage: copied ? "checkmark" : "sparkles")
+                    .frame(minWidth: 178)
             }
-            .accessibilityElement(children: .combine)
-            Spacer()
-            if configured {
-                Button("Edit") { editing = true }
-                    .help("Edit the Slack connection and Claude API key")
-            } else {
-                Button("Connect") { editing = true }
-                    .buttonStyle(.borderedProminent)
+            .buttonStyle(.borderedProminent).controlSize(.large)
+            .keyboardShortcut(.defaultAction).padding(.top, 10)
+            if setupStarted || copied {
+                Text(copied ? "Paste into your personal agent." : "Continue in Terminal.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
-        }
+            Button("Manual setup") { editing = true }.buttonStyle(.link)
+        }.padding(.vertical, 49)
     }
 
-    private var coordinator: some View {
-        Menu {
-            Picker("Coordinator", selection: Binding(
-                get: { lead },
-                set: { next in
-                    model.setAgents(lead: next, helpers: model.preferences.helpers.subtracting([next]))
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 21) {
+            HStack(spacing: 13) {
+                UnderstudyMark(size: 46)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("@\(model.preferences.name)").font(.system(size: 19, weight: .semibold))
+                        .lineLimit(1).truncationMode(.middle)
+                    HStack(spacing: 5) {
+                        Image(systemName: connected ? "checkmark.circle.fill" : "exclamationmark.circle")
+                            .foregroundStyle(connected ? Color.good : Color.attention)
+                        Text(connected ? "Connected to Slack" : model.connection)
+                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }.font(.callout)
                 }
-            )) {
-                ForEach(LocalAgent.allCases) { agent in Text(agent.title).tag(agent) }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            HStack(spacing: 11) {
-                AgentMark(agent: lead, size: 26).accessibilityHidden(true)
-                Text(lead.title).font(.system(size: 14, weight: .medium))
                 Spacer()
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.subtle)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 11)
-            .background(Color.paper, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.hair))
-            .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(.plain)
-        .accessibilityLabel("Coordinator")
-        .accessibilityValue(lead.title)
-        .help("Choose the agent that plans work and replies in Slack")
-    }
-
-    private func helper(_ agent: LocalAgent) -> some View {
-        HStack(spacing: 11) {
-            AgentMark(agent: agent, size: 26).accessibilityHidden(true)
-            Toggle(isOn: Binding(
-                get: { model.preferences.helpers.contains(agent) },
-                set: { enabled in
-                    var selected = model.preferences.helpers
-                    if enabled { selected.insert(agent) } else { selected.remove(agent) }
-                    model.setAgents(lead: lead, helpers: selected)
+                if let link = model.preferences.slackLink {
+                    Link("Open Slack", destination: link)
+                        .buttonStyle(.borderedProminent).controlSize(.large)
                 }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(agent.title).font(.system(size: 13, weight: .medium))
-                    if let hint = availability(agent) {
-                        Text(hint).font(.caption).foregroundStyle(Color.subtle)
+            }.padding(.horizontal, 3)
+            group("Personal agents") {
+                HStack {
+                    Label("Coordinator", systemImage: "person.crop.circle")
+                    Spacer()
+                    Picker("Coordinator", selection: Binding(get: { lead }, set: { agent in
+                        model.setAgents(lead: agent, helpers: model.preferences.helpers.subtracting([agent]))
+                    })) {
+                        ForEach(LocalAgent.allCases) { agent in
+                            Text(agent.title).tag(agent).disabled(availability(agent) != nil)
+                        }
+                    }.labelsHidden().fixedSize()
+                }
+                if let hint = availability(lead) {
+                    Text(hint).foregroundStyle(Color.attention).font(.callout)
+                }
+                Divider()
+                Text("Helpers").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                ForEach(LocalAgent.allCases.filter { $0 != lead }) { agent in
+                    HStack(spacing: 9) {
+                        AgentMark(agent: agent, size: 24)
+                        Toggle(isOn: Binding(get: { model.preferences.helpers.contains(agent) }, set: { enabled in
+                            var selected = model.preferences.helpers
+                            if enabled { selected.insert(agent) } else { selected.remove(agent) }
+                            model.setAgents(lead: lead, helpers: selected)
+                        })) {
+                            Text(agent.title)
+                            if let hint = availability(agent) { Text(hint).font(.caption).foregroundStyle(.secondary) }
+                        }
+                        .disabled(availability(agent) != nil && !model.preferences.helpers.contains(agent))
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .help("Allow \(lead.title) to assign work to \(agent.title)")
+            group("Connection") {
+                Toggle(isOn: Binding(get: { model.personalSlack }, set: { model.setPersonalSlack($0) })) {
+                    Text("My Slack mentions and DMs")
+                    Text(model.personalSlack ? model.inboxStatus : "Use the Slack account connected to Codex.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Divider()
+                Toggle("Open at login", isOn: Binding(get: { login }, set: { enabled in
+                    do {
+                        if enabled { try SMAppService.mainApp.register() }
+                        else { try SMAppService.mainApp.unregister() }
+                        login = SMAppService.mainApp.status == .enabled
+                        if enabled && !login { SMAppService.openSystemSettingsLoginItems() }
+                    } catch { model.problem = "Check Login Items in System Settings." }
+                }))
+            }
+            HStack {
+                Button("Edit connection…") { editing = true }.buttonStyle(.link)
+                Spacer()
+                if !connected { Button("Reconnect") { model.reconnect() } }
+            }.padding(.horizontal, 3)
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 42)
+        .toggleStyle(.switch).controlSize(.small)
+        .padding(.horizontal, 25).padding(.top, 6).padding(.bottom, 23)
+    }
+
+    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 13, weight: .semibold)).padding(.leading, 3)
+            VStack(alignment: .leading, spacing: 11, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(Color.paper.opacity(0.56), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hair))
+        }
     }
 
     private func availability(_ agent: LocalAgent) -> String? {
         if !agent.installed { return "Not installed on this Mac" }
         if agent == .claude && !model.hasClaudeKey { return "Edit the connection to add an API key." }
+        if agent == .codex && !Coordinator.availableAgents(hasClaudeKey: model.hasClaudeKey).contains(agent) {
+            return "Sign in to Codex on this Mac."
+        }
         return nil
     }
 }

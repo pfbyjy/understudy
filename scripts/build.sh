@@ -16,6 +16,20 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp -X "$bin/Understudy" "$bundle/Contents/MacOS/Understudy"
 chmod +x "$bundle/Contents/MacOS/Understudy"
 
+# Keep the handoff in the signed bundle. Its working folder starts empty so the
+# agent doesn't inherit a project or access to the owner's entire home by default.
+cat > "$bundle/Contents/Resources/Setup.command" <<'COMMAND'
+#!/bin/sh
+set -eu
+cd "$(/usr/bin/dirname "$0")/../MacOS"
+launcher="$PWD/Understudy"
+work="$(/usr/bin/mktemp -d -t UnderstudySetup)"
+trap '/bin/rmdir "$work" 2>/dev/null || true' EXIT
+cd "$work"
+"$launcher" --setup-agent
+COMMAND
+chmod +x "$bundle/Contents/Resources/Setup.command"
+
 if [ ! -f .build/Understudy.icns ] || [ scripts/Icon.swift -nt .build/Understudy.icns ]; then
     swift scripts/Icon.swift "$stage/Understudy.iconset"
     iconutil -c icns "$stage/Understudy.iconset" -o .build/Understudy.icns

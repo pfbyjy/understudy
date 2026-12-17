@@ -1,4 +1,3 @@
-import ServiceManagement
 import SwiftUI
 
 // Use SwiftUI's property wrapper on Macs with command line tools only.
@@ -8,21 +7,42 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 private struct Enrollment: Decodable {
     let owner, bot, app: String
     let claude: String?
+    let coordinator: LocalAgent?
+    let helpers: Set<LocalAgent>?
+    let personalSlack: Bool?
 }
 
 @main
 enum Understudy {
     @MainActor static func main() {
         switch CommandLine.arguments.dropFirst().first {
+        case "--setup-agent":
+            SetupHandoff.startInTerminal()
         case "--connect":
             Task { @MainActor in
                 do {
+                    guard isatty(STDIN_FILENO) == 0 else {
+                        throw Notice("Pipe setup data directly from your credential source.")
+                    }
                     let input = try JSONDecoder().decode(Enrollment.self, from: FileHandle.standardInput.readDataToEndOfFile())
                     let model = Coordinator(start: false)
+                    if let problem = model.problem { throw Notice(problem) }
+                    if !model.preferences.bot.isEmpty {
+                        guard model.preferences.owner == input.owner else {
+                            throw Notice("This installation belongs to a different Slack user.")
+                        }
+                        print("Kept the existing Slack connection and settings. Use Settings to make changes.")
+                        exit(0)
+                    }
                     try await model.connect(owner: input.owner, botToken: input.bot, appToken: input.app,
-                                            claudeKey: input.claude ?? "", start: false)
+                                            claudeKey: input.claude ?? "", start: false,
+                                            coordinator: input.coordinator, helpers: input.helpers,
+                                            personalSlack: input.personalSlack == true)
                     print("Saved Slack connection for @\(model.preferences.name) on this Mac.")
                     exit(0)
+                } catch is DecodingError {
+                    print("Check the setup fields. Agent names are codex, claude and agy.")
+                    exit(1)
                 } catch {
                     print((error as? LocalizedError)?.errorDescription ?? "Could not connect. Check the input and Slack permissions.")
                     exit(1)
@@ -31,9 +51,13 @@ enum Understudy {
             dispatchMain()
         case "--status":
             do {
-                let (_, archive) = try Storage().load(readOnly: true)
+                let (keys, archive) = try Storage().load(readOnly: true)
                 let prefs = archive.preferences
+                let available = Coordinator.availableAgents(hasClaudeKey: keys.claude != nil)
+                print(prefs.bot.isEmpty ? "Slack setup needed" : "Saved Slack connection for @\(prefs.name)")
+                print("Local agents with required files:", available.isEmpty ? "none" : available.map(\.rawValue).joined(separator: ", "))
                 print("Coordinator", prefs.lead.title, "·", archive.items.count, "saved requests")
+                print("Helpers:", prefs.helpers.isEmpty ? "none" : prefs.helpers.map(\.rawValue).sorted().joined(separator: ", "))
                 let turns = archive.conversation ?? []
                 print(turns.count, "owner messages ·", turns.filter { $0.answer != nil && !$0.failed }.count, "completed")
                 if archive.personalSlack == true {
@@ -45,7 +69,6 @@ enum Understudy {
                 for work in archive.items.suffix(20) {
                     print(work.code, work.phase.rawValue, work.delivery == nil ? "" : "Pending delivery",
                           work.steps.map { $0.agent.rawValue + ($0.result == nil ? " pending" : " done") }.joined(separator: ", "))
-                    if work.phase == .failed { print(work.history.last?.text ?? "") }
                 }
             } catch { print("Could not read saved requests."); exit(1) }
         default:
@@ -56,29 +79,13 @@ enum Understudy {
 
 private struct UnderstudyApp: App {
     @StateObject private var model = Coordinator()
-    @ViewState private var login = SMAppService.mainApp.status == .enabled
 
     var body: some Scene {
-        Window("Understudy", id: "main") {
-            WorkspaceView()
-                .environmentObject(model)
-                .frame(minWidth: 780, minHeight: 540)
+        Window("Understudy", id: "settings") {
+            SetupView().environmentObject(model)
         }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 960, height: 690)
-        .commands {
-            CommandGroup(after: .appSettings) {
-                Toggle("Open at Login", isOn: Binding(get: { login }, set: { enabled in
-                    do {
-                        if enabled { try SMAppService.mainApp.register() }
-                        else { try SMAppService.mainApp.unregister() }
-                        login = SMAppService.mainApp.status == .enabled
-                        if enabled && !login { SMAppService.openSystemSettingsLoginItems() }
-                    } catch { model.problem = "Check Login Items in System Settings." }
-                }))
-            }
-        }
-        Settings { SetupView().environmentObject(model) }
+        .windowResizability(.contentSize)
+        .windowToolbarStyle(.unified(showsTitle: false))
         MenuBarExtra {
             MenuItems().environmentObject(model)
         } label: {
@@ -94,12 +101,13 @@ private struct MenuItems: View {
 
     var body: some View {
         Text(model.connection)
-        Text("\(model.items.filter { !$0.phase.closed }.count) open requests")
-        Button("Show Understudy") {
-            openWindow(id: "main")
-            NSApp.activate(ignoringOtherApps: true)
+        if let link = model.preferences.slackLink {
+            Link("Open Slack", destination: link)
         }
-        SettingsLink { Text("Settings…") }
+        Button("Settings…") {
+            openWindow(id: "settings")
+            NSApp.activate(ignoringOtherApps: true)
+        }.keyboardShortcut(",")
         Divider()
         Button("Quit Understudy") { NSApp.terminate(nil) }
     }
