@@ -55,7 +55,8 @@ enum Understudy {
                 let available = Coordinator.installedAgents(hasClaudeKey: keys.claude != nil)
                 print(prefs.bot.isEmpty ? "Slack setup needed" : "Saved Slack connection for @\(prefs.name)")
                 print("Local agents with required files:", available.isEmpty ? "none" : available.map(\.rawValue).joined(separator: ", "))
-                print("Coordinator", prefs.lead.title, "·", archive.items.count, "saved requests")
+                let lead = prefs.bot.isEmpty && !available.contains(prefs.lead) ? "pending agent checks" : prefs.lead.title
+                print("Coordinator", lead, "·", archive.items.count, "saved requests")
                 print("Helpers:", prefs.helpers.isEmpty ? "none" : prefs.helpers.map(\.rawValue).sorted().joined(separator: ", "))
                 let turns = archive.conversation ?? []
                 print(turns.count, "owner messages ·", turns.filter { $0.answer != nil && !$0.failed }.count, "completed")

@@ -83,8 +83,11 @@ struct SetupView: View {
                     get: { model.preferences.lead },
                     set: { model.chooseCoordinator($0) }
                 )) {
-                    ForEach(LocalAgent.allCases) { choice in
-                        Text(choice.title).tag(choice).disabled(model.agentChecks[choice] != .ready)
+                    // Keep a connected workspace’s saved lead visible if it goes offline.
+                    ForEach(LocalAgent.allCases.filter {
+                        model.agentChecks[$0] == .ready || $0 == model.preferences.lead
+                    }) { choice in
+                        Text(choice.title).tag(choice)
                     }
                 }
                 .labelsHidden().frame(width: 175)
