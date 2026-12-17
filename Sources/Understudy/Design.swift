@@ -19,26 +19,6 @@ extension Color {
     static let hair = ink(0x15132B, 0xF8F5FF).opacity(0.095)
 }
 
-struct UnderstudyMark: View {
-    var size: CGFloat
-    var body: some View {
-        ZStack {
-            ForEach([false, true], id: \.self) { right in
-                Circle()
-                    .fill(LinearGradient(colors: right ? [Color(red: 0.57, green: 0.49, blue: 1),
-                                                          Color(red: 0.34, green: 0.71, blue: 1)] :
-                                            [Color(red: 0.96, green: 0.76, blue: 1), Color(red: 0.57, green: 0.34, blue: 0.95)],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: size * 0.68, height: size * 0.68)
-                    .offset(x: (right ? 1 : -1) * size * 0.16)
-            }
-            Image(systemName: "sparkle").font(.system(size: size * 0.39, weight: .bold)).foregroundStyle(.white)
-        }
-        .frame(width: size, height: size * 0.78)
-        .accessibilityHidden(true)
-    }
-}
-
 extension LocalAgent {
     var hue: Color {
         switch self {

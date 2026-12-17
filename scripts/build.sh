@@ -15,7 +15,7 @@ bundle="$stage/Understudy.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp -X "$bin/Understudy" "$bundle/Contents/MacOS/Understudy"
 chmod +x "$bundle/Contents/MacOS/Understudy"
-cp -X slack-manifest.json manager-manifest.json "$bundle/Contents/Resources/"
+cp -X slack-manifest.json manager-manifest.json docs/understudy.png "$bundle/Contents/Resources/"
 
 if [ ! -f .build/Understudy.icns ] || [ scripts/Icon.swift -nt .build/Understudy.icns ]; then
     swift scripts/Icon.swift "$stage/Understudy.iconset"
@@ -34,8 +34,9 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIconFile</key><string>Understudy.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>

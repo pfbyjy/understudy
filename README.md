@@ -1,3 +1,5 @@
+<img src="docs/understudy.png" width="84" alt="">
+
 # Understudy
 
 Talk to your coordinator in a Slack DM. Coworkers can mention it in a channel and get the answer in the same thread. Your Mac or Mac mini runs the agents.

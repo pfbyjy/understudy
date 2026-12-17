@@ -14,7 +14,7 @@ Open Understudy. It asks each available agent for a short reply. This uses a sma
 
 Choose one agent in **Coordinator**. Use the switches under **Helpers** for the other agents. When you change coordinators, the previous one turns off until you enable it again. Codex and Antigravity use their local sign-ins. Claude Code needs an Anthropic API key in restricted mode. The circular arrow checks all three again. Changing the coordinator or turning off a helper pauses affected work.
 
-Keep your Mac signed in, awake and online. You can close the window and use the menu bar. Choose **Open at login** if this Mac should start Understudy when you sign in.
+Keep your Mac signed in, awake and online. You can close the window. Click the theater masks in the menu bar and choose **Settings** to reopen it. Understudy has no Dock icon. Choose **Open at login** if this Mac should start Understudy when you sign in.
 
 ### First setup for a workspace
 

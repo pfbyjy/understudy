@@ -89,6 +89,8 @@ enum SlackInstaller {
             socketToken = app
             try receipt.record(Pending(account: receipt.account, name: handle + ".agent", scopes: manifest.scopes,
                                        id: id, app: app, bot: nil))
+            // Only set the initial icon on the app just created. Leave existing apps alone.
+            await setInitialIcon(appID: appID, token: token, session: session)
         }
         let installed = try await call("apps.managedInstall", [
             "app_id": id, "team_id": team, "bot_scopes": manifest.scopes, "request_approval": false
@@ -111,6 +113,24 @@ enum SlackInstaller {
         try receipt.record(Pending(account: receipt.account, name: handle + ".agent", scopes: manifest.scopes,
                                    id: id, app: app, bot: bot))
         return (owner, app, bot)
+    }
+
+    // Artwork is optional. A failed upload must not strand an otherwise usable installation.
+    private static func setInitialIcon(appID: String, token: String, session: URLSession) async {
+        guard !Task.isCancelled,
+              let file = Bundle.main.url(forResource: "understudy", withExtension: "png"),
+              let icon = try? Data(contentsOf: file) else { return }
+        let boundary = UUID().uuidString
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"app_id\"\r\n\r\n\(appID)\r\n".utf8)
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"understudy.png\"\r\n".utf8))
+        body.append(Data("Content-Type: image/png\r\n\r\n".utf8))
+        body.append(icon)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        var request = URLRequest(url: URL(string: "https://slack.com/api/apps.icon.set")!, timeoutInterval: 8)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        _ = try? await session.upload(for: request, from: body)
     }
 
     // Only remove the recovery copy once the connection and its metadata are durable.

@@ -1,41 +1,78 @@
 import AppKit
 
-// Two pools of stage light meet at a single star.
+private func color(_ rgb: UInt32) -> NSColor {
+    NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+            blue: CGFloat(rgb & 255) / 255, alpha: 1)
+}
+
+// Original comedy and tragedy artwork for the app bundle and the settings header.
+private func mask(at center: CGPoint, angle: CGFloat, comedy: Bool) {
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    let context = NSGraphicsContext.current!.cgContext
+    let scale = context.ctm.a
+    context.translateBy(x: center.x, y: center.y)
+    context.rotate(by: angle * .pi / 180)
+
+    let face = NSBezierPath()
+    face.move(to: .init(x: -181, y: 204))
+    face.curve(to: .init(x: 0, y: 176), controlPoint1: .init(x: -115, y: 201), controlPoint2: .init(x: -54, y: 176))
+    face.curve(to: .init(x: 181, y: 204), controlPoint1: .init(x: 54, y: 176), controlPoint2: .init(x: 115, y: 201))
+    face.curve(to: .init(x: 206, y: 171), controlPoint1: .init(x: 202, y: 205), controlPoint2: .init(x: 207, y: 196))
+    face.curve(to: .init(x: 0, y: -236), controlPoint1: .init(x: 201, y: -108), controlPoint2: .init(x: 92, y: -236))
+    face.curve(to: .init(x: -206, y: 171), controlPoint1: .init(x: -92, y: -236), controlPoint2: .init(x: -201, y: -108))
+    face.curve(to: .init(x: -181, y: 204), controlPoint1: .init(x: -207, y: 196), controlPoint2: .init(x: -202, y: 205))
+    face.close()
+    NSGraphicsContext.saveGraphicsState()
+    let shadow = NSShadow()
+    shadow.shadowColor = color(0x120A38).withAlphaComponent(0.55)
+    shadow.shadowBlurRadius = 24 * scale
+    shadow.shadowOffset = NSSize(width: 0, height: -14 * scale)
+    shadow.set()
+    color(0x261554).setFill()
+    face.fill()
+    NSGraphicsContext.restoreGraphicsState()
+
+    let tones = comedy ? [0xFFFFFF, 0xFFF2F9, 0xDBBCFE] : [0xAEF3FF, 0x81ADFE, 0x9964F1]
+    NSGradient(colors: tones.map { color(UInt32($0)) })!.draw(in: face, angle: -70)
+    NSColor.white.withAlphaComponent(0.45).setStroke()
+    face.lineWidth = 5
+    face.stroke()
+
+    color(0x24154A).setFill()
+    for side: CGFloat in [-1, 1] {
+        let eye = NSBezierPath()
+        let baseline: CGFloat = comedy ? 39 : 70
+        let peak: CGFloat = comedy ? 136 : -21
+        let inner: CGFloat = comedy ? 66 : 100
+        eye.move(to: .init(x: side * 39, y: baseline))
+        eye.curve(to: .init(x: side * 148, y: baseline), controlPoint1: .init(x: side * 45, y: peak),
+                  controlPoint2: .init(x: side * 142, y: peak))
+        eye.curve(to: .init(x: side * 39, y: baseline), controlPoint1: .init(x: side * 106, y: inner),
+                  controlPoint2: .init(x: side * 81, y: inner))
+        eye.close()
+        eye.fill()
+    }
+    let mouth = NSBezierPath()
+    let edge: CGFloat = comedy ? -39 : -120
+    let outer: CGFloat = comedy ? -197 : 31
+    let inside: CGFloat = comedy ? -74 : -69
+    mouth.move(to: .init(x: -105, y: edge))
+    mouth.curve(to: .init(x: 105, y: edge), controlPoint1: .init(x: -75, y: outer), controlPoint2: .init(x: 75, y: outer))
+    mouth.curve(to: .init(x: -105, y: edge), controlPoint1: .init(x: 40, y: inside), controlPoint2: .init(x: -40, y: inside))
+    mouth.close()
+    mouth.fill()
+}
+
 func artwork() {
-    let tile = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824),
-                            xRadius: 186, yRadius: 186)
-    NSGradient(starting: NSColor(srgbRed: 0.25, green: 0.21, blue: 0.43, alpha: 1),
-               ending: NSColor(srgbRed: 0.05, green: 0.04, blue: 0.14, alpha: 1))!
-        .draw(in: tile, angle: -78)
-    NSColor.white.withAlphaComponent(0.15).setStroke()
+    let tile = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824), xRadius: 186, yRadius: 186)
+    NSGradient(colors: [color(0x7656C4), color(0x3D2678), color(0x201439)])!.draw(in: tile, angle: -76)
+    NSColor.white.withAlphaComponent(0.2).setStroke()
     tile.lineWidth = 5
     tile.stroke()
-
-    let left = NSBezierPath(ovalIn: NSRect(x: 169, y: 272, width: 480, height: 480))
-    let right = NSBezierPath(ovalIn: NSRect(x: 375, y: 272, width: 480, height: 480))
-    NSGradient(starting: NSColor(srgbRed: 0.98, green: 0.82, blue: 1, alpha: 1),
-               ending: NSColor(srgbRed: 0.58, green: 0.36, blue: 0.98, alpha: 1))!
-        .draw(in: left, angle: -70)
-    NSGradient(starting: NSColor(srgbRed: 0.64, green: 0.56, blue: 1, alpha: 1),
-               ending: NSColor(srgbRed: 0.35, green: 0.71, blue: 1, alpha: 1))!
-        .draw(in: right, angle: -110)
-
-    left.addClip()
-    NSColor.white.setFill()
-    right.fill()
-    let star = NSBezierPath()
-    star.move(to: NSPoint(x: 512, y: 657))
-    star.curve(to: NSPoint(x: 620, y: 512), controlPoint1: NSPoint(x: 532, y: 551),
-               controlPoint2: NSPoint(x: 539, y: 541))
-    star.curve(to: NSPoint(x: 512, y: 367), controlPoint1: NSPoint(x: 539, y: 483),
-               controlPoint2: NSPoint(x: 532, y: 473))
-    star.curve(to: NSPoint(x: 404, y: 512), controlPoint1: NSPoint(x: 492, y: 473),
-               controlPoint2: NSPoint(x: 485, y: 483))
-    star.curve(to: NSPoint(x: 512, y: 657), controlPoint1: NSPoint(x: 485, y: 541),
-               controlPoint2: NSPoint(x: 492, y: 551))
-    star.close()
-    NSColor(srgbRed: 0.27, green: 0.19, blue: 0.55, alpha: 1).setFill()
-    star.fill()
+    tile.addClip()
+    mask(at: .init(x: 649, y: 605), angle: -13, comedy: false)
+    mask(at: .init(x: 379, y: 447), angle: 14, comedy: true)
 }
 
 let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)

@@ -13,7 +13,8 @@ struct SetupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 19) {
             HStack(spacing: 13) {
-                UnderstudyMark(size: 46)
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 50, height: 50).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(configured ? "@\(model.preferences.name)" : "Understudy")
                         .font(.system(size: 19, weight: .semibold)).tracking(-0.35).lineLimit(1)

@@ -76,7 +76,13 @@ enum Understudy {
     }
 }
 
+private final class AppDelegate: NSObject, NSApplicationDelegate {
+    // Closing Settings must leave the menu bar and Slack connection running.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
 private struct UnderstudyApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = Coordinator()
 
     var body: some Scene {
@@ -105,7 +111,7 @@ private struct MenuItems: View {
         }
         Button("Settings…") {
             openWindow(id: "settings")
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
         }.keyboardShortcut(",")
         Divider()
         Button("Quit Understudy") { NSApp.terminate(nil) }
