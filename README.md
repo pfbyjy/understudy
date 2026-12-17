@@ -1,9 +1,13 @@
+<img src="docs/understudy.png" width="84" alt="">
+
 # Understudy
 
-A stand-in that knows your work.
+Talk to your coordinator in a Slack DM. Coworkers can mention it in a channel and get the answer in the same thread. Your Mac or Mac mini runs the agents.
 
-Understudy is a native Mac app for people who run personal agents on a Mac or Mac mini. Coworkers send requests in Slack. You choose which agent coordinates the work and which agents can help.
+**Tell your agent**
 
-The Mac runs the app and keeps the task history. Slack connects over an outbound socket. You do not need a public server or an incoming network port.
+```text
+Set up https://github.com/pfbyjy/understudy/tree/meji/mac-app on this Mac, connect it to my Slack and check that it works.
+```
 
-Development is on the [Mac app branch](https://github.com/pfbyjy/understudy/tree/meji/mac-app).
+[How it works and what it can access](docs/guide.md)
