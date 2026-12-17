@@ -32,6 +32,13 @@ struct SetupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             account
+            if configured {
+                Toggle(isOn: Binding(get: { model.personalSlack }, set: { model.setPersonalSlack($0) })) {
+                    Text("My Slack mentions and DMs").font(.system(size: 13, weight: .medium))
+                    Text(model.personalSlack ? model.inboxStatus : "Use the Slack account connected to Codex.")
+                        .font(.system(size: 12)).foregroundStyle(Color.subtle)
+                }.toggleStyle(.switch)
+            }
             Divider()
             VStack(alignment: .leading, spacing: 10) {
                 heading("Coordinator")

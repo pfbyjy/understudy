@@ -87,4 +87,28 @@ struct Archive: Codable {
     var preferences = Preferences()
     var items: [Work] = []
     var events: [String] = []
+    var conversation: [OwnerTurn]?
+    var inbox: [InboxNotice]?
+    var inboxSince: Date?
+    var caughtUp: Date?
+    var personalSlack: Bool?
+}
+
+struct OwnerTurn: Codable, Identifiable {
+    var id = UUID()
+    var date = Date()
+    let question: String
+    var lead: LocalAgent
+    var steps: [Step] = []
+    var answer: String?
+    var failed = false
+    var source: SlackEvent?
+    var pending = false
+    var nextAttempt: Date?
+    var attempts = 0
+    var activity: String {
+        if answer != nil { return pending ? "Sending to Slack" : "" }
+        if let step = steps.first(where: { $0.result == nil }) { return "\(step.agent.title) is working" }
+        return steps.isEmpty ? "Thinking" : "Checking the result"
+    }
 }

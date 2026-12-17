@@ -34,6 +34,14 @@ enum Understudy {
                 let (_, archive) = try Storage().load(readOnly: true)
                 let prefs = archive.preferences
                 print("Coordinator", prefs.lead.title, "·", archive.items.count, "saved requests")
+                let turns = archive.conversation ?? []
+                print(turns.count, "owner messages ·", turns.filter { $0.answer != nil && !$0.failed }.count, "completed")
+                if archive.personalSlack == true {
+                    let inbox = archive.inbox ?? []
+                    print(inbox.filter { $0.kind == "Mention" }.count, "mentions ·",
+                          inbox.filter { $0.kind == "DM" }.count, "direct messages ·",
+                          archive.inboxSince?.ISO8601Format() ?? "sync pending")
+                }
                 for work in archive.items.suffix(20) {
                     print(work.code, work.phase.rawValue, work.delivery == nil ? "" : "Pending delivery",
                           work.steps.map { $0.agent.rawValue + ($0.result == nil ? " pending" : " done") }.joined(separator: ", "))
@@ -57,7 +65,7 @@ private struct UnderstudyApp: App {
                 .frame(minWidth: 780, minHeight: 540)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 990, height: 680)
+        .defaultSize(width: 960, height: 690)
         .commands {
             CommandGroup(after: .appSettings) {
                 Toggle("Open at Login", isOn: Binding(get: { login }, set: { enabled in

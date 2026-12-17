@@ -9,6 +9,16 @@ final class Coordinator: ObservableObject {
     var preferences: Preferences { archive.preferences }
     var items: [Work] { archive.items.sorted { $0.updated > $1.updated } }
 
+    @Published private(set) var inboxStatus = "Off"
+    @Published private(set) var ownerBusy = false
+    var conversation: [OwnerTurn] { archive.conversation ?? [] }
+    var notices: [InboxNotice] { archive.inbox ?? [] }
+    var personalSlack: Bool { archive.personalSlack == true }
+    var openReviews: [Work] { items.filter { $0.phase == .approval } }
+    var newMessages: Int { notices.filter { $0.date > (archive.caughtUp ?? .distantPast) }.count }
+    private var ownerJob: Task<Void, Never>?
+    private var inboxJob: Task<Void, Never>?
+    private var nextFetch = Date.distantPast
     private let store = Storage()
     private var keys = Keys()
     private var ready = false
@@ -23,7 +33,7 @@ final class Coordinator: ObservableObject {
             (keys, archive) = try store.load()
             ready = true
             hasClaudeKey = keys.claude != nil
-            if start { reconnect() }
+            if start { reconnect(); runNextTurn() }
         } catch {
             problem = (error as? Notice)?.errorDescription ?? "Could not open the saved requests. Reopen Understudy."
         }
@@ -45,7 +55,7 @@ final class Coordinator: ObservableObject {
         guard try await slack.member(user, team: account.team) else {
             throw Notice("Enter the owner’s Slack member ID for this workspace.")
         }
-        if !archive.items.isEmpty && (preferences.team != account.team || preferences.owner != user ||
+        if (!archive.items.isEmpty || !conversation.isEmpty || !notices.isEmpty) && (preferences.team != account.team || preferences.owner != user ||
                                      preferences.bot != account.bot) {
             throw Notice("Saved requests belong to a different owner or Slack app. Use the original account.")
         }
@@ -63,11 +73,14 @@ final class Coordinator: ObservableObject {
         keys = next
         hasClaudeKey = next.claude != nil
         guard commit({ $0.preferences = settings }) else { throw Notice("Could not save the connection.") }
-        if start { reconnect() }
+        if start { reconnect(); runNextTurn() }
     }
 
     func setAgents(lead: LocalAgent, helpers: Set<LocalAgent>) {
         let allowed = helpers.subtracting([lead])
+        if preferences.lead != lead || !preferences.helpers.isSubset(of: allowed) {
+            ownerJob?.cancel()
+        }
         for work in items where !work.phase.closed && work.phase != .paused {
             if lead != work.lead || work.steps.contains(where: { !allowed.contains($0.agent) }) {
                 pause(work.id)
@@ -117,13 +130,23 @@ final class Coordinator: ObservableObject {
         change(&next)
         do {
             try store.save(next)
+            let prior = Set(openReviews.map(\.id))
             archive = next
+            let active = Set(openReviews.map(\.id))
+            if prior != active {
+                NSApp?.dockTile.badgeLabel = active.isEmpty ? nil : String(active.count)
+                if !active.subtracting(prior).isEmpty, let app = NSApp, !app.isActive {
+                    app.requestUserAttention(.informationalRequest)
+                }
+            }
             return true
         } catch {
             ready = false
             problem = "Could not save your work. Check free space and reopen Understudy."
             listener?.cancel()
             clock?.cancel()
+            ownerJob?.cancel()
+            inboxJob?.cancel()
             for job in jobs.values { job.cancel() }
             connection = "Stopped"
             return false
@@ -252,6 +275,9 @@ final class Coordinator: ObservableObject {
             notify(event, "Send a short text request without files or credentials.")
             return true
         }
+        if event.channel.hasPrefix("D"), event.user == preferences.owner {
+            return ask(text, source: event, receipt: receipt)
+        }
         if control(event, text: text) {
             return commit { $0.events = Array(($0.events + [receipt]).suffix(4096)) }
         }
@@ -304,6 +330,8 @@ final class Coordinator: ObservableObject {
     // a pause or a cancellation invalidates pending model output by revision number.
     private func tick() {
         guard ready, connection == "Connected", let client else { return }
+        runNextTurn()
+        syncInboxIfDue()
         let now = Date()
         var candidates = archive.items.filter { work in
             guard jobs[work.id] == nil && (work.retryDate ?? .distantPast) <= now &&
@@ -461,6 +489,187 @@ final class Coordinator: ObservableObject {
                 }
             }
             record(work)
+        }
+    }
+}
+
+// The owner's inbox and conversation are separate from every coworker execution path.
+// Only an explicit message from the Mac or the verified owner's bot DM can start a turn.
+extension Coordinator {
+    func setPersonalSlack(_ on: Bool) {
+        inboxJob?.cancel()
+        nextFetch = .distantPast
+        commit {
+            $0.personalSlack = on
+            if !on {
+                $0.inbox = nil
+                $0.inboxSince = nil
+            }
+        }
+        inboxStatus = on ? "Checking Slack" : "Off"
+        syncInboxIfDue()
+    }
+
+    private func syncInboxIfDue() {
+        guard personalSlack, !preferences.owner.isEmpty, ready, inboxJob == nil, Date() >= nextFetch else { return }
+        let config = preferences
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-86400)
+        let since = max(cutoff, (archive.inboxSince ?? cutoff).addingTimeInterval(-300))
+        nextFetch = now.addingTimeInterval(180)
+        inboxStatus = "Checking Slack"
+        inboxJob = Task {
+            defer { inboxJob = nil }
+            do {
+                let found = try await SlackInbox.fetch(owner: config.owner, team: config.team, since: since)
+                guard personalSlack, !Task.isCancelled, preferences.owner == config.owner,
+                      preferences.team == config.team else { return }
+                let known = Set(notices.map(\.id))
+                let fresh = found.filter { !known.contains($0.id) && $0.date >= since }
+                let kept = notices.filter { $0.date > now.addingTimeInterval(-7 * 86400) }
+                let latest = Dictionary((kept + fresh).map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+                commit {
+                    $0.inbox = Array(latest.values.sorted { $0.date > $1.date }.prefix(150))
+                    $0.inboxSince = now
+                }
+                inboxStatus = "Updated \(now.formatted(date: .omitted, time: .shortened))"
+            } catch {
+                if !Task.isCancelled { inboxStatus = "Couldn’t check Slack. Check your Codex connection." }
+            }
+        }
+    }
+
+    @discardableResult
+    func ask(_ raw: String, source: SlackEvent? = nil, receipt: String? = nil) -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ready, !text.isEmpty, text.count <= 12000, !LocalAgent.containsSecret(text) else { return false }
+        var turn = OwnerTurn(question: text, lead: preferences.lead)
+        turn.source = source
+        guard commit({ state in
+            if let receipt { state.events = Array((state.events + [receipt]).suffix(4096)) }
+            state.conversation = (state.conversation ?? []) + [turn]
+        }) else { return false }
+        runNextTurn()
+        return true
+    }
+
+    private func saveTurn(_ turn: OwnerTurn) {
+        commit { state in
+            if let i = state.conversation?.firstIndex(where: { $0.id == turn.id }) {
+                state.conversation?[i] = turn
+            }
+        }
+    }
+
+    func stopTurn() {
+        guard var current = conversation.first(where: { $0.answer == nil }) else { return }
+        ownerJob?.cancel()
+        current.answer = "Stopped."
+        current.failed = true
+        saveTurn(current)
+    }
+
+    private func runNextTurn() {
+        guard ready, ownerJob == nil else { return }
+        if let turn = conversation.first(where: { $0.answer == nil }) {
+            ownerBusy = true
+            ownerJob = Task {
+                await processTurn(turn)
+                ownerJob = nil
+                ownerBusy = false
+                runNextTurn()
+            }
+        } else if connection == "Connected", let client,
+                  let turn = conversation.first(where: { $0.pending && ($0.nextAttempt ?? .distantPast) <= Date() }) {
+            ownerJob = Task {
+                defer { ownerJob = nil }
+                guard let source = turn.source, let answer = turn.answer, source.user == preferences.owner,
+                      source.team == preferences.team, source.channel.hasPrefix("D") else { return }
+                var update = turn
+                do {
+                    if try await client.current(source, bot: preferences.bot) {
+                        _ = try await client.post(channel: source.channel, root: source.root, text: answer, id: turn.id)
+                    }
+                    update.pending = false
+                } catch {
+                    update.attempts += 1
+                    update.pending = update.attempts < 4
+                    update.nextAttempt = Date().addingTimeInterval(30)
+                    if !update.pending { problem = "I couldn’t send the last reply to your Slack DM." }
+                }
+                saveTurn(update)
+            }
+        }
+    }
+
+    private func processTurn(_ original: OwnerTurn) async {
+        var turn = original
+        let lead = preferences.lead
+        let enabled = preferences.helpers.filter { $0.installed && ($0 != .claude || keys.claude != nil) }
+        let claude = keys.claude
+        if turn.lead != lead || turn.steps.contains(where: { !enabled.contains($0.agent) }) {
+            turn.lead = lead
+            turn.steps = []
+            saveTurn(turn)
+        }
+        var history = [Update]()
+        for prior in conversation.prefix(while: { $0.id != turn.id }).suffix(40) where !prior.failed {
+            history.append(Update(date: prior.date, author: "You", text: prior.question))
+            if let answer = prior.answer {
+                history.append(Update(date: prior.date, author: prior.lead.title, text: answer))
+            }
+        }
+        history.append(Update(date: turn.date, author: "You", text: turn.question))
+        do {
+            if let source = turn.source {
+                guard let client, source.team == preferences.team, source.user == preferences.owner,
+                      source.channel.hasPrefix("D"), try await client.current(source, bot: preferences.bot) else {
+                    throw Notice("I couldn’t confirm that message in Slack.")
+                }
+            }
+            if turn.steps.isEmpty {
+                let result = try await OwnerPlan.make(history: history, work: items,
+                                                      notices: personalSlack ? notices : [],
+                                                      lead: lead, helpers: enabled, claudeKey: claude)
+                try Task.checkCancellation()
+                switch result {
+                case .talk(let text): turn.answer = text
+                case .delegate(let steps):
+                    turn.steps = steps
+                    saveTurn(turn)
+                case .command(let verb, let target):
+                    guard let work = item(target) else { throw Notice("I can’t find that request.") }
+                    switch verb {
+                    case "resume": resume(target)
+                    case "pause": pause(target)
+                    case "cancel": cancel(target)
+                    default: throw Notice("I couldn’t apply that action.")
+                    }
+                    turn.answer = "\(work.heading)\n\(item(target)?.phase.rawValue ?? work.phase.rawValue)"
+                }
+            }
+            while let i = turn.steps.firstIndex(where: { $0.result == nil }) {
+                try Task.checkCancellation()
+                let result = try await OwnerPlan.run(step: turn.steps[i], history: history,
+                                                     completed: Array(turn.steps.prefix(i)), claudeKey: claude)
+                try Task.checkCancellation()
+                turn.steps[i].result = result
+                saveTurn(turn)
+            }
+            if turn.answer == nil {
+                turn.answer = try await OwnerPlan.finish(history: history, completed: turn.steps,
+                                                         lead: lead, claudeKey: claude)
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            turn.answer = (error as? LocalAgent.Failure)?.errorDescription ?? "I couldn’t finish that request. Try again."
+            turn.failed = true
+        }
+        guard !Task.isCancelled else { return }
+        turn.pending = turn.source != nil
+        saveTurn(turn)
+        if !turn.failed && turn.question.lowercased().contains(#/slack|mentions?|dm[s]?|missed|catch me up|needs? me/#) {
+            commit { $0.caughtUp = turn.date }
         }
     }
 }
