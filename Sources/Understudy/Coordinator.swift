@@ -20,6 +20,7 @@ final class Coordinator: ObservableObject {
     private var inboxJob: Task<Void, Never>?
     private var nextFetch = Date.distantPast
     private let store = Storage()
+    private let desktop = DesktopLink()
     private var keys = Keys()
     private var ready = false
     private var client: SlackClient?
@@ -47,7 +48,15 @@ final class Coordinator: ObservableObject {
             (keys, archive) = try store.load()
             ready = true
             hasClaudeKey = keys.claude != nil
-            if start { reconnect() }
+            if start {
+                reconnect()
+                do {
+                    try desktop.start { [weak self] command in
+                        guard let self else { return "Unavailable" }
+                        return await self.desktopRequest(command)
+                    }
+                } catch { problem = "Codex desktop cannot reach Understudy. Check the app folder and restart." }
+            }
         } catch {
             problem = (error as? Notice)?.errorDescription ?? "Could not open the saved requests. Reopen Understudy."
         }
@@ -235,7 +244,7 @@ final class Coordinator: ObservableObject {
         work.previous = nil
         work.delivery?.attempts = 0
         work.checkAttempts = 0
-        if !work.phase.closed && !work.phase.needsInput &&
+        if !work.phase.closed && !work.phase.needsInput && work.phase != .desktop &&
             (work.lead != preferences.lead || work.steps.contains(where: { !preferences.helpers.contains($0.agent) })) {
             work.steps = []
             work.lead = preferences.lead
@@ -250,23 +259,8 @@ final class Coordinator: ObservableObject {
         guard var work = item(id), !work.phase.closed else { return }
         work.phase = .canceled
         work.note("Understudy", "Canceled")
-        work.delivery = Delivery(text: work.startedAt == nil ? "I stopped this request." : Invitation.unknown)
+        work.delivery = Delivery(text: work.startedAt == nil ? "I stopped this request." : work.unknownResult)
         replace(work)
-    }
-
-    // Local recovery for a stranded draft from earlier versions. Reuse the
-    // original delivery path so replies still belong to the correct request.
-    func clarify(_ code: String, question: String) -> Bool {
-        let matches = items.filter { $0.code == code.uppercased() }
-        guard ready, matches.count == 1, var work = matches.first, work.team == preferences.team,
-              work.phase == .approval, work.invitation == nil, work.delivery == nil,
-              !work.channel.hasPrefix("D"), !work.sources.isEmpty, !question.isEmpty else { return false }
-        work.phase = .waiting
-        work.approved = false
-        work.delivery = Delivery(text: question)
-        work.note(work.lead.title, question)
-        replace(work)
-        return ready
     }
 
     private func notify(_ event: SlackEvent, _ message: String) {
@@ -342,7 +336,7 @@ final class Coordinator: ObservableObject {
             let open = thread.filter { $0.phase == .approval && !$0.cursor.isEmpty && event.ts > $0.cursor }
             if event.user == preferences.owner, open.count == 1, var work = open.first, work.delivery == nil {
                 if ["skip", "decline"].contains(decision) { cancel(work.id) }
-                else if work.invitation != nil {
+                else if work.approvalQuestion != nil {
                     work.decision = event
                     work.phase = .queued
                     replace(work, event: receipt)
@@ -352,8 +346,17 @@ final class Coordinator: ObservableObject {
             return commit { $0.events = Array(($0.events + [receipt]).suffix(4096)) }
         }
         if pendingReview && event.user == preferences.owner {
-            notify(event, "Reply “go ahead” to send the invite, or “skip” to stop.")
+            notify(event, "Reply “go ahead” for this request, or “skip” to stop.")
             return true
+        }
+        if let open = thread.first(where: { $0.phase == .desktop }),
+           event.user == preferences.owner || event.user == open.user {
+            if ["skip", "decline", "stop"].contains(decision) { cancel(open.id) }
+            else {
+                pause(open.id)
+                notify(event, "I paused the earlier task because the request changed. Cancel \(open.code) and mention me with the new request.")
+            }
+            return commit { $0.events = Array(($0.events + [receipt]).suffix(4096)) }
         }
         var prior = thread.first { $0.user == event.user && $0.phase != .canceled }
         // Top-level Slack DMs have different timestamps for every message.
@@ -389,8 +392,10 @@ final class Coordinator: ObservableObject {
         work.cursor = event.ts
         work.approved = false
         work.invitation = nil
+        work.desktopTask = nil
         work.decision = nil
         work.startedAt = nil
+        work.claim = nil
         work.wake = nil
         if event.replyThread == nil, work.sources.count >= 6 {
             work.sources = Array(work.sources.suffix(5))
@@ -421,6 +426,7 @@ final class Coordinator: ObservableObject {
             guard jobs[work.id] == nil && (work.retryDate ?? .distantPast) <= now &&
                   work.team == preferences.team && work.phase != .paused && work.phase != .failed else { return false }
             if work.delivery != nil || work.phase.active { return true }
+            if work.phase == .desktop { return (Double(work.cursor) ?? 0) + 3600 <= now.timeIntervalSince1970 }
             if work.phase == .scheduled { return (work.wake ?? .distantPast) <= now }
             // Direct replies arrive over Socket Mode. Only channels require polling.
             return work.phase.needsInput && !work.channel.hasPrefix("D") && (polls[work.id] ?? .distantPast) <= now
@@ -449,36 +455,33 @@ final class Coordinator: ObservableObject {
 
     // A saved draft approval, a coworker's message and text produced by a
     // model can never authorize an account change. Check Slack again here.
-    private func runInvitation(_ work: Work, client: SlackClient) async throws -> String {
+    private func verifiedAction(_ work: Work, client: SlackClient) async throws -> Bool {
         let owner = preferences.owner, bot = preferences.bot
-        let stopped = "I couldn’t verify approval for this invite. I didn’t send it."
-        guard work.startedAt == nil else { return Invitation.unknown }
         guard canUseCodex, work.team == preferences.team, !work.channel.hasPrefix("D"),
-              let proposal = work.invitation, let decision = work.decision,
+              let source = work.sources.last, let question = work.approvalQuestion,
               work.sources.allSatisfy({ $0.user == work.user && $0.root == work.root && $0.channel == work.channel &&
-                  $0.team == work.team && $0.ts < work.cursor }),
-              Invitation.matches(proposal.teamName, access: proposal.access, sources: work.sources),
+                  $0.team == work.team && $0.ts <= work.cursor }),
+              let stamp = Double(work.cursor), stamp + 3600 > Date().timeIntervalSince1970 else { return false }
+        if let proposal = work.invitation {
+            guard work.desktopTask == nil, work.user != owner,
+                  Invitation.matches(proposal.teamName, access: proposal.access, sources: work.sources) else { return false }
+        } else {
+            guard let task = work.desktopTask, DesktopTask.validScope(task.scope) else { return false }
+            if work.user == owner && work.decision == nil {
+                guard work.cursor == source.ts, try await client.stillCurrent(source, requester: owner, bot: bot, direct: true)
+                else { return false }
+                return valid(work)
+            }
+        }
+        guard let decision = work.decision, source.ts < work.cursor,
               decision.user == owner, decision.channel == work.channel, decision.root == work.root,
               decision.team == work.team, decision.ts > work.cursor,
               ["approve", "go ahead"].contains(decision.text.lowercased().replacing(#/[.!]+$/#, with: "")),
-              let stamp = Double(work.cursor), stamp + 3600 > Date().timeIntervalSince1970,
-              try await client.verifiedPrompt(work, bot: bot, owner: owner, question: proposal.question),
+              try await client.verifiedPrompt(work, bot: bot, owner: owner, question: question),
               try await client.verifiedReply(decision, bot: bot),
-              valid(work) else { return stopped }
-        guard let recipient = try? await SlackInbox.memberEmail(work.user, owner: owner, team: work.team),
-              recipient == proposal.recipient,
-              let account = try? await SlackInbox.memberEmail(owner, owner: owner, team: work.team),
-              account != recipient else { return "I couldn’t confirm the Slack accounts. I didn’t send an invite." }
-        guard valid(work), canUseCodex, stamp + 3600 > Date().timeIntervalSince1970 else { return stopped }
-        // Save before launching. A crash, pause, delivery retry or restart
-        // must never repeat an invitation with an unknown outcome.
-        var claimed = work
-        claimed.startedAt = Date()
-        claimed.approved = true
-        claimed.note("Understudy", "The owner approved one invite. Codex started work.")
-        record(claimed)
-        guard valid(claimed) else { throw CancellationError() }
-        return (try? await proposal.run(owner: owner, team: work.team, account: account)) ?? Invitation.unknown
+              try await client.stillCurrent(decision, requester: work.user, bot: bot, direct: false)
+        else { return false }
+        return valid(work)
     }
 
     private func advance(_ original: Work, client: SlackClient) async {
@@ -487,9 +490,17 @@ final class Coordinator: ObservableObject {
         let owner = preferences.owner
         let bot = preferences.bot
         do {
+            if work.phase == .desktop, work.delivery == nil {
+                work.phase = .canceled
+                let reply = work.startedAt == nil ? "The request expired before Codex desktop picked it up." : work.unknownResult
+                work.delivery = Delivery(text: reply)
+                work.note("Understudy", reply)
+                replace(work)
+                return
+            }
             if work.phase.needsInput && work.delivery == nil {
                 if work.phase == .approval {
-                    guard work.invitation != nil else {
+                    guard work.approvalQuestion != nil else {
                         work.phase = .paused
                         work.previous = .queued
                         work.note("Understudy", "The older draft prompt cannot authorize a service action.")
@@ -498,7 +509,7 @@ final class Coordinator: ObservableObject {
                     }
                     if (Double(work.cursor) ?? 0) + 3600 <= Date().timeIntervalSince1970 {
                         work.phase = .canceled
-                        work.delivery = Delivery(text: "The invitation request expired. I didn’t send it.")
+                        work.delivery = Delivery(text: "The request expired. I didn’t make any changes.")
                         record(work)
                         return
                     }
@@ -538,7 +549,7 @@ final class Coordinator: ObservableObject {
             work.retryDate = nil
             guard valid(work) else { return }
             if let delivery = work.delivery {
-                guard work.phase != .approval || work.invitation != nil else {
+                guard work.phase != .approval || work.approvalQuestion != nil else {
                     throw Notice("This draft prompt expired. Please start a new request.")
                 }
                 let ts = try await client.post(channel: work.channel, root: work.sources.last?.replyThread, text: delivery.text,
@@ -558,14 +569,24 @@ final class Coordinator: ObservableObject {
             switch work.phase {
             case .planning:
                 if work.decision != nil {
-                    text = try await runInvitation(work, client: client)
-                    guard valid(work), let saved = item(work.id) else { return }
-                    work = saved
+                    if work.startedAt != nil {
+                        text = work.unknownResult
+                    } else if try await verifiedAction(work, client: client) {
+                        work.approved = true
+                        work.phase = .desktop
+                        work.note("Understudy", "The owner approved one task for Codex desktop.")
+                        break
+                    } else {
+                        text = "I couldn’t verify the approval. I didn’t make any changes."
+                    }
                     work.phase = .done
                     break
                 }
                 let helpers = usableHelpers
-                let plan = try await Plan.make(work, helpers: helpers, claudeKey: key)
+                var plan = try await Plan.make(work, helpers: helpers, claudeKey: key)
+                if case .invite(let name, let access) = plan, work.user == owner {
+                    plan = .desktop("Check the requested Clerky invitation for \(name) with \(access.label) access")
+                }
                 guard valid(work) else { return }
                 switch plan {
                 case .answer(let reply):
@@ -583,16 +604,31 @@ final class Coordinator: ObservableObject {
                     }
                 case .clerkyHelp:
                     work.phase = .done
-                    text = canUseCodex ? await Invitation.help(owner: owner, team: work.team)
-                        : "See Clerky’s collaborator guide at https://help.clerky.com/article/2612-how-do-i-add-a-collaborator"
+                    text = await Invitation.help()
+                case .desktop(let scope):
+                    work.phase = .done
+                    if work.channel.hasPrefix("D") {
+                        text = "Mention me in an internal channel so I can check this with the account owner."
+                    } else if !canUseCodex {
+                        text = "The Mac owner needs to enable Codex for this task."
+                    } else {
+                        let task = DesktopTask(scope: scope)
+                        work.desktopTask = task
+                        if work.user == owner, try await verifiedAction(work, client: client) {
+                            work.phase = .desktop
+                            work.approved = true
+                            work.note("Understudy", "The owner requested a desktop task.")
+                        } else {
+                            work.phase = .approval
+                            text = task.question
+                        }
+                    }
                 case .invite(let name, let access):
                     work.phase = .done
                     if work.channel.hasPrefix("D") {
                         text = "Ask in an internal channel so the account owner can approve the invite there."
                     } else if !canUseCodex {
-                        text = "Codex isn’t enabled on this Mac. A Clerky team admin can invite you."
-                    } else if work.user == owner {
-                        text = "I can only invite a teammate who requests access from their own Slack account."
+                        text = "The Mac owner needs to enable Codex for this task."
                     } else if let recipient = try? await SlackInbox.memberEmail(work.user, owner: owner, team: work.team) {
                         let proposal = Invitation(teamName: name, access: access, recipient: recipient)
                         work.invitation = proposal
@@ -632,6 +668,9 @@ final class Coordinator: ObservableObject {
                 work.note(work.phase == .approval ? "Understudy" : work.lead.title, text)
             }
             record(work)
+            if ready, work.phase == .desktop, let source = work.decision ?? work.sources.last {
+                notify(source, "Ready on your Mac. Ask Codex desktop to pick up Understudy task \(work.code).")
+            }
         } catch {
             guard valid(work) else { return }
             if work.phase.needsInput && work.delivery == nil {
@@ -931,5 +970,106 @@ extension Coordinator {
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? "Couldn’t connect Slack. Try again."
         }
+    }
+}
+
+// This interface trusts the local Mac user. It never runs a command from Slack.
+// The signed CLI can return a result only for a task that was claimed on this Mac.
+private extension Coordinator {
+    func desktopRequest(_ command: String) async -> String {
+        guard ready else { return "Unavailable" }
+        let parts = command.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        let words = parts[0].split(separator: " ").map(String.init)
+        if words == ["status"] {
+            let states = items.prefix(20).map {
+                let state = $0.phase == .desktop && $0.startedAt != nil ? "Picked up" : $0.phase.rawValue
+                return "\($0.code)  \(state)" + ($0.delivery == nil ? "" : "  Sending reply")
+            }
+            return (["\(connection) · \(preferences.lead.title)"] + states).joined(separator: "\n")
+        }
+        guard let client, connection == "Connected" else { return "Unavailable" }
+        if words.first == "next", words.count <= 2 {
+            let pending = items.filter {
+                $0.phase == .desktop && $0.startedAt == nil &&
+                (words.count == 1 || $0.code == words[1].uppercased())
+            }
+            guard !pending.isEmpty else { return "No approved tasks" }
+            for work in pending.reversed() {
+                guard !Task.isCancelled else { break }
+                if items.filter({ $0.code == work.code }).count == 1,
+                   let response = await claim(work, client: client) { return response }
+            }
+            return "Unavailable"
+        }
+        guard words.count >= 3, let task = items.first(where: { $0.code == words[1].uppercased() }),
+              items.filter({ $0.code == task.code }).count == 1,
+              task.phase == .desktop, task.claim?.uuidString == words[2], task.startedAt != nil,
+              task.approved, task.delivery == nil else { return "Invalid request" }
+        guard await validatedFields(task, client: client) != nil else { return "Stop" }
+        if words.count == 3, words[0] == "check" { return "Approved" }
+        let text: String
+        if words.count == 4, words[0] == "result", let invitation = task.invitation,
+           let outcome = Invitation.Result(rawValue: words[3]) {
+            text = outcome.reply(for: invitation)
+        } else if words.count == 3, words[0] == "answer", task.desktopTask != nil, parts.count == 2 {
+            let reply = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !reply.isEmpty, reply.utf8.count <= 3000, !LocalAgent.containsSecret(reply),
+                  !reply.contains(#/<[@!#]|\b[UW][A-Z0-9]{8,15}\b|[\p{Cf}]/#) else { return "Invalid request" }
+            text = reply
+        } else { return "Invalid request" }
+        var work = task
+        work.phase = .done
+        work.claim = nil
+        work.delivery = Delivery(text: text)
+        work.note("Understudy", text)
+        replace(work)
+        return ready ? "Result saved for the original thread" : "Unavailable"
+    }
+
+    // Re-read source messages, owner decision and account bindings on pickup,
+    // just before a change and before accepting a result for delivery.
+    func validatedFields(_ task: Work, client: SlackClient) async -> [String: String]? {
+        do {
+            guard valid(task), task.approved, task.phase == .desktop, task.delivery == nil,
+                  let last = task.sources.last, let timestamp = Double(task.cursor) else { return nil }
+            let owner = preferences.owner
+            var fields = ["code": task.code, "workspace": task.team, "channel": task.channel, "thread": task.root,
+                          "request": last.ts, "requester": task.user, "owner": owner,
+                          "expiresAt": Date(timeIntervalSince1970: timestamp + 3600).ISO8601Format()]
+            if let proposal = task.invitation {
+                let pair = try await SlackInbox.invitationEmails(task.user, owner: owner, team: task.team)
+                guard pair.requester == proposal.recipient, pair.owner != pair.requester else { return nil }
+                fields["operation"] = "Clerky invitation"
+                fields["account"] = pair.owner
+                fields["recipient"] = pair.requester
+                fields["team"] = proposal.teamName
+                fields["permissions"] = proposal.access.label
+            } else if let request = task.desktopTask {
+                fields["operation"] = "Review the original Slack request in Codex desktop"
+                fields["proposedScope"] = request.scope
+            } else { return nil }
+            fields["decision"] = task.decision?.ts
+            for source in task.sources {
+                guard try await client.current(source, bot: preferences.bot) else { return nil }
+            }
+            guard try await verifiedAction(task, client: client),
+                  valid(task), item(task.id)?.phase == .desktop, connection == "Connected",
+                  timestamp + 3600 > Date().timeIntervalSince1970 else { return nil }
+            return fields
+        } catch { return nil }
+    }
+
+    func claim(_ task: Work, client: SlackClient) async -> String? {
+        guard task.startedAt == nil, task.claim == nil,
+              var fields = await validatedFields(task, client: client) else { return nil }
+        let key = UUID()
+        fields["claim"] = key.uuidString
+        guard let response = try? JSONEncoder().encode(fields), response.count <= 4096 else { return nil }
+        var work = task
+        work.startedAt = Date()
+        work.claim = key
+        work.note("Understudy", "Codex desktop picked up the task.")
+        replace(work)
+        return ready ? String(decoding: response, as: UTF8.self) : nil
     }
 }

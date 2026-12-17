@@ -2,7 +2,7 @@ import Foundation
 
 enum Plan {
     case answer(String), clarify(String), delegate([Step])
-    case status(String), invite(String, Invitation.Access), clerkyHelp
+    case status(String), invite(String, Invitation.Access), clerkyHelp, desktop(String)
 
     private static let policy = """
     You help a teammate in one Slack conversation. Reply naturally, using what is safe to share here.
@@ -23,18 +23,24 @@ enum Plan {
     {"mode":"status","issue":"KEY-123"}
     {"mode":"invite","team":"The exact team the requester named","access":"read"}
     {"mode":"clerkyHelp"}
+    {"mode":"desktop","action":"Invite Sam to the Garden team in Example as a viewer"}
 
     Never ask permission to respond. Answer general questions even about sensitive topics. Keep private
-    facts private. For an unsupported action or a request for a secret, say what you cannot do and
-    give a useful safe next step. Never imply that approving a reply would give access.
+    facts private. Do not share secrets, give account control or run commands for a coworker.
     Use status only for a Linear issue status request with one literal key in the latest message.
     Use clerkyHelp for general questions about how to invite people or Clerky collaborator permissions.
-    Use invite only for a real request to invite the person asking to a Clerky team. Never for examples,
-    instructions, third parties or hypothetical requests. Ask the requester which team and access level
-    they need if either is missing. Never guess or infer permissions from job title or a display name.
-    Access must be read (read only), write (read and write), or admin. Use their earlier messages for
-    context. Never ask for email or sign-in details. The app verifies the requester and asks the owner
-    to approve only the exact invitation. No approval is needed for routine replies or questions.
+    For any other real task that needs a website, account, or connected app, use desktop. Codex desktop
+    can pick up a request for any service, including an invitation for another person. Do not refuse
+    because the service has no integration or because you cannot use tools during planning. Do not
+    give instructions instead of taking the request. State one concrete action as a short verb phrase.
+    Include the service, target and any stated limits. Omit emails, links, IDs and private details.
+    For example "Invite Alex to Common Paper" or "Check the status of my order in Example".
+    The desktop agent can check available roles and costs before proceeding. Never invent consent,
+    prices, identities or permissions. Use clarify if you cannot identify the service or the task.
+    A shortcut exists for a requester joining a Clerky team themselves. Ask for their team and
+    access level if missing. Then use invite with read (read only), write (read and write), or admin.
+    For all other invitations use desktop. Never ask for credentials. Use answer for general how-to
+    questions, never queue an example or a hypothetical. The app handles all approval decisions.
     Never delegate a sensitive request or account operation. Delegate writing or analysis only.
     Answer simple questions directly. For work that benefits from helpers or when the requester names
     helpers, delegate one to three distinct steps in execution order. Use only IDs in enabled.
@@ -100,6 +106,13 @@ enum Plan {
         guard let object = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
               let mode = object["mode"] as? String else { throw invalid }
         switch mode {
+        case "desktop":
+            guard object.count == 2, let action = object["action"] as? String else { throw invalid }
+            let scope = try plain(action, limit: 360)
+            guard DesktopTask.validScope(scope) else {
+                return .clarify("Which service and action do you need? Use names and leave out private details.")
+            }
+            return .desktop(scope)
         case "status":
             guard object.count == 2, let id = object["issue"] as? String,
                   let message = sources.last?.text,

@@ -3,6 +3,7 @@ import Foundation
 enum Phase: String, Codable, CaseIterable {
     case queued = "Queued", planning = "Planning", working = "Working", combining = "Reviewing"
     case waiting = "Needs a reply", approval = "Needs approval", scheduled = "Scheduled"
+    case desktop = "Waiting for Codex desktop"
     case paused = "Paused", failed = "Stopped", done = "Done", canceled = "Canceled"
 
     var active: Bool { [.queued, .planning, .working, .combining].contains(self) }
@@ -70,11 +71,30 @@ struct Work: Identifiable, Codable {
     // Old approvals covered drafts only. A service operation also needs its
     // exact proposal and the owner's later message from this same thread.
     var invitation: Invitation?
+    var desktopTask: DesktopTask?
+    var approvalQuestion: String? { invitation?.question ?? desktopTask?.question }
+    var unknownResult: String { invitation == nil ? "I couldn’t confirm the result. Check the service before trying again." : Invitation.unknown }
     var decision: SlackEvent?
     var startedAt: Date?
+    var claim: UUID?
     mutating func note(_ author: String, _ text: String) {
         history.append(Update(author: author, text: text))
         updated = Date()
+    }
+}
+
+/// A proposal is a label for the owner. It is never interpreted as a command.
+/// Desktop must compare it with the original, independently verified Slack messages.
+struct DesktopTask: Codable {
+    let scope: String
+
+    static func validScope(_ text: String) -> Bool {
+        !text.isEmpty && text.utf16.count <= 360 && !LocalAgent.containsSecret(text)
+            && !text.contains(#/[\p{C}@<>]|https?:|www\.|\b[UW][A-Z0-9]{8,15}\b/#)
+    }
+
+    var question: String {
+        "Can I do this with your account?\n\(scope)\nReply “go ahead” or “skip” here within one hour. Any new cost or wider access needs a separate decision."
     }
 }
 

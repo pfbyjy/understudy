@@ -17,14 +17,24 @@ private struct Enrollment: Decodable {
 enum Understudy {
     @MainActor static func main() {
         switch CommandLine.arguments.dropFirst().first {
-        case "--clarify":
-            guard CommandLine.arguments.count == 3, isatty(STDIN_FILENO) == 0,
-                  let question = readLine(), question.count <= 800, !LocalAgent.containsSecret(question),
-                  Coordinator(start: false).clarify(CommandLine.arguments[2], question: question) else {
-                print("Quit Understudy and choose one pending channel request. Pipe in a short question.")
+        case "--desktop":
+            let parts = CommandLine.arguments.dropFirst(2)
+            var command = parts.joined(separator: " ")
+            do {
+                if parts.first == "answer" {
+                    guard parts.count == 3, isatty(STDIN_FILENO) == 0,
+                          let body = try FileHandle.standardInput.read(upToCount: 3001), body.count <= 3000,
+                          let reply = String(data: body, encoding: .utf8) else { exit(1) }
+                    command += "\n" + reply
+                }
+                let result = try DesktopLink.request(command)
+                print(result)
+                if parts.first == "check" { exit(result == "Approved" ? 0 : 1) }
+                exit(["Invalid request", "Unavailable", "Stop"].contains(result) ? 1 : 0)
+            } catch {
+                print("Open the installed Understudy app on this Mac to use the desktop connection.")
                 exit(1)
             }
-            print("Saved the question. Understudy will check the original request before posting it.")
         case "--connect":
             Task { @MainActor in
                 do {

@@ -22,7 +22,7 @@ struct SlackError: LocalizedError {
     }
 }
 
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
@@ -346,6 +346,18 @@ final class SlackClient: @unchecked Sendable {
         guard event.ts > event.root, !event.channel.hasPrefix("D"),
               let message = try await currentMessage(event, bot: bot) else { return false }
         return plainReply(message, event: event, addressedTo: bot)
+    }
+
+    // A later correction or withdrawal can arrive without a bot mention.
+    // Require the owner to be the last human to set the scope, even on pickup.
+    func stillCurrent(_ event: SlackEvent, requester: String, bot: String, direct: Bool) async throws -> Bool {
+        guard let message = try await currentMessage(event, bot: bot),
+              !direct || (message["text"] as? String)?.contains("<@\(bot)>") == true else { return false }
+        let replies = try await thread(channel: event.channel, root: event.root, oldest: event.ts)
+        return !replies.contains {
+            guard let ts = $0["ts"] as? String, ts > event.ts, let user = $0["user"] as? String else { return false }
+            return user == event.user || user == requester
+        }
     }
 
     func verifiedPrompt(_ work: Work, bot: String, owner: String, question: String) async throws -> Bool {

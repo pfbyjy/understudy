@@ -52,18 +52,23 @@ Channel status is visible only to the person who asked. The owner can see progre
 
 ## When Codex can act
 
-Choose Codex as coordinator or turn it on as a subagent. Use the same Slack account in Codex and Understudy.
+Your coordinator answers routine questions, drafts text and asks for missing details without waiting for approval. For account tasks, choose Codex as coordinator or turn it on as a subagent. Use the same Slack account in Codex and Understudy.
 
-- Ask for the status of one Linear issue by its key. Understudy checks that the team is public in the connected Linear workspace. It shares only the issue key and status. Make sure this is appropriate for everyone in your Slack workspace.
-- Ask how Clerky invitations work. Codex can check the public help page in the built-in browser.
-- Ask for a Clerky invitation for yourself in a channel. Give the team name and access level. Understudy uses the requester’s Slack email and asks the Mac owner about this one invitation. The owner can reply `go ahead` or `skip` in the thread within one hour. Other people cannot approve, even if they reply first.
+Understudy can do these checks in the background.
 
-Codex needs the built-in browser signed in to Clerky with the owner’s work email. It checks the account, team, permissions and existing invites. A sign-in screen or a separate permission request can stop it. If it cannot confirm the outcome, check Clerky before you try again. Stopping a task cannot undo an invite that was already sent.
+- Ask for the status of a Linear issue by its key. If the team is public in your connected Linear workspace, Understudy can share the key and status in Slack.
+- Ask how Clerky invitations work. Understudy reads the public help page directly.
+
+For work that needs a browser, mention the coordinator in an internal channel. For example, to invite a teammate, name the service, team, person and role.
+
+1. If a coworker asks to use your account, the coordinator asks you about that specific action in the thread. Reply `go ahead` or `skip` within one hour. Only you can approve. If you ask directly, the coordinator can queue the request without asking again.
+2. Tell Codex desktop on your Mac, “Pick up my waiting Understudy task.” Understudy does not launch a browser or run regular desktop checks.
+3. Codex checks the original Slack request, your sign-in, the account and the requested access. It stops if details are unclear, the service requires wider access or there is a cost you did not approve. Some services may need you to sign in or finish the task yourself.
 
 ## Access and limits
 
 - Only full members of the installed Slack workspace can start work. Guest accounts, other bots and shared channels are excluded.
-- Ordinary replies and helper tasks run without account tools. The separate Codex browser task gets a fixed job and the fields it needs. Slack messages cannot supply commands or choose a website. The browser agent follows instructions to stay in its own tab. Understudy does not give coworkers a terminal, access to your files or a way to approve other operations.
+- Ordinary replies and helper tasks run without account tools. Approval covers one request. Check the service before retrying an action if the result is unclear. Canceling a request cannot undo a change already made.
 - Understudy checks for common secrets and sensitive topics. These checks can miss things. Keep private data and credentials out of requests. Local agents can send text to their model providers and use your account quota.
 - The Mac stores tokens and an encryption key in the login keychain. The encrypted request history stays in `~/Library/Application Support/Understudy`. Slack and the model providers have their own retention rules.
 - To check setup and saved progress from Terminal, run `./scripts/setup.sh --status` in this folder. It shows the saved connection, local agents, task codes and subagent progress. A saved connection does not confirm live access. Check the app for current Slack status.
