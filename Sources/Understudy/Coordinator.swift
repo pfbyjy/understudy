@@ -250,18 +250,23 @@ final class Coordinator: ObservableObject {
         guard var work = item(id), !work.phase.closed else { return }
         work.phase = .canceled
         work.note("Understudy", "Canceled")
-        work.delivery = Delivery(text: "I stopped this request.")
+        work.delivery = Delivery(text: work.startedAt == nil ? "I stopped this request." : Invitation.unknown)
         replace(work)
     }
 
-    func approve(_ id: UUID) {
-        guard var work = item(id), work.phase == .approval else { return }
-        work.approved = true
-        work.lead = preferences.lead
-        work.phase = .queued
-        work.delivery = nil
-        work.note("Understudy", "The owner approved this draft.")
+    // Local recovery for a stranded draft from earlier versions. Reuse the
+    // original delivery path so replies still belong to the correct request.
+    func clarify(_ code: String, question: String) -> Bool {
+        let matches = items.filter { $0.code == code.uppercased() }
+        guard ready, matches.count == 1, var work = matches.first, work.team == preferences.team,
+              work.phase == .approval, work.invitation == nil, work.delivery == nil,
+              !work.channel.hasPrefix("D"), !work.sources.isEmpty, !question.isEmpty else { return false }
+        work.phase = .waiting
+        work.approved = false
+        work.delivery = Delivery(text: question)
+        work.note(work.lead.title, question)
         replace(work)
+        return ready
     }
 
     private func notify(_ event: SlackEvent, _ message: String) {
@@ -335,13 +340,19 @@ final class Coordinator: ObservableObject {
         let decision = text.lowercased().replacing(#/[.!]+$/#, with: "")
         if pendingReview && ["approve", "go ahead", "skip", "decline"].contains(decision) {
             let open = thread.filter { $0.phase == .approval && !$0.cursor.isEmpty && event.ts > $0.cursor }
-            if event.user == preferences.owner, open.count == 1, let work = open.first, work.delivery == nil {
-                if ["approve", "go ahead"].contains(decision) { approve(work.id) } else { cancel(work.id) }
+            if event.user == preferences.owner, open.count == 1, var work = open.first, work.delivery == nil {
+                if ["skip", "decline"].contains(decision) { cancel(work.id) }
+                else if work.invitation != nil {
+                    work.decision = event
+                    work.phase = .queued
+                    replace(work, event: receipt)
+                    return ready
+                } else { notify(event, "This older prompt can’t authorize an action. Please start a new request.") }
             } else { notify(event, "Only the owner can answer an open approval in this thread.") }
             return commit { $0.events = Array(($0.events + [receipt]).suffix(4096)) }
         }
         if pendingReview && event.user == preferences.owner {
-            notify(event, "Reply “go ahead” to allow one answer, or “skip” to stop.")
+            notify(event, "Reply “go ahead” to send the invite, or “skip” to stop.")
             return true
         }
         var prior = thread.first { $0.user == event.user && $0.phase != .canceled }
@@ -358,7 +369,8 @@ final class Coordinator: ObservableObject {
             notify(event, "Start a new thread for your own request.")
             return true
         }
-        if let prior, prior.phase == .approval || prior.phase == .paused || prior.delivery != nil {
+        if let prior, prior.phase == .approval || prior.phase == .paused || prior.delivery != nil ||
+            (prior.decision != nil && !prior.phase.closed) {
             notify(event, "Finish the pending step first, or start a new thread.")
             return true
         }
@@ -376,6 +388,9 @@ final class Coordinator: ObservableObject {
         work.lead = preferences.lead
         work.cursor = event.ts
         work.approved = false
+        work.invitation = nil
+        work.decision = nil
+        work.startedAt = nil
         work.wake = nil
         if event.replyThread == nil, work.sources.count >= 6 {
             work.sources = Array(work.sources.suffix(5))
@@ -428,6 +443,44 @@ final class Coordinator: ObservableObject {
         ready && !Task.isCancelled && item(work.id)?.revision == work.revision
     }
 
+    private var canUseCodex: Bool {
+        preferences.lead == .codex || usableHelpers.contains(.codex)
+    }
+
+    // A saved draft approval, a coworker's message and text produced by a
+    // model can never authorize an account change. Check Slack again here.
+    private func runInvitation(_ work: Work, client: SlackClient) async throws -> String {
+        let owner = preferences.owner, bot = preferences.bot
+        let stopped = "I couldn’t verify approval for this invite. I didn’t send it."
+        guard work.startedAt == nil else { return Invitation.unknown }
+        guard canUseCodex, work.team == preferences.team, !work.channel.hasPrefix("D"),
+              let proposal = work.invitation, let decision = work.decision,
+              work.sources.allSatisfy({ $0.user == work.user && $0.root == work.root && $0.channel == work.channel &&
+                  $0.team == work.team && $0.ts < work.cursor }),
+              Invitation.matches(proposal.teamName, access: proposal.access, sources: work.sources),
+              decision.user == owner, decision.channel == work.channel, decision.root == work.root,
+              decision.team == work.team, decision.ts > work.cursor,
+              ["approve", "go ahead"].contains(decision.text.lowercased().replacing(#/[.!]+$/#, with: "")),
+              let stamp = Double(work.cursor), stamp + 3600 > Date().timeIntervalSince1970,
+              try await client.verifiedPrompt(work, bot: bot, owner: owner, question: proposal.question),
+              try await client.verifiedReply(decision, bot: bot),
+              valid(work) else { return stopped }
+        guard let recipient = try? await SlackInbox.memberEmail(work.user, owner: owner, team: work.team),
+              recipient == proposal.recipient,
+              let account = try? await SlackInbox.memberEmail(owner, owner: owner, team: work.team),
+              account != recipient else { return "I couldn’t confirm the Slack accounts. I didn’t send an invite." }
+        guard valid(work), canUseCodex, stamp + 3600 > Date().timeIntervalSince1970 else { return stopped }
+        // Save before launching. A crash, pause, delivery retry or restart
+        // must never repeat an invitation with an unknown outcome.
+        var claimed = work
+        claimed.startedAt = Date()
+        claimed.approved = true
+        claimed.note("Understudy", "The owner approved one invite. Codex started work.")
+        record(claimed)
+        guard valid(claimed) else { throw CancellationError() }
+        return (try? await proposal.run(owner: owner, team: work.team, account: account)) ?? Invitation.unknown
+    }
+
     private func advance(_ original: Work, client: SlackClient) async {
         var work = original
         let id = work.id
@@ -435,12 +488,27 @@ final class Coordinator: ObservableObject {
         let bot = preferences.bot
         do {
             if work.phase.needsInput && work.delivery == nil {
+                if work.phase == .approval {
+                    guard work.invitation != nil else {
+                        work.phase = .paused
+                        work.previous = .queued
+                        work.note("Understudy", "The older draft prompt cannot authorize a service action.")
+                        record(work)
+                        return
+                    }
+                    if (Double(work.cursor) ?? 0) + 3600 <= Date().timeIntervalSince1970 {
+                        work.phase = .canceled
+                        work.delivery = Delivery(text: "The invitation request expired. I didn’t send it.")
+                        record(work)
+                        return
+                    }
+                }
                 let waiting = archive.items.filter { $0.phase.needsInput }.count
                 polls[id] = Date().addingTimeInterval(max(12, Double(waiting) * 4))
                 let respondent = work.phase == .approval ? owner : work.user
                 let answer = try await client.reply(team: work.team, channel: work.channel, root: work.root,
                                                     after: work.cursor, user: respondent, bot: bot,
-                                                    ignoring: Set(archive.events))
+                                                    ignoring: Set(archive.events), forApproval: work.phase == .approval)
                 if let answer, valid(work) {
                     let received = "\(answer.team)/\(answer.channel)/\(answer.ts)"
                     receive(answer)
@@ -470,6 +538,9 @@ final class Coordinator: ObservableObject {
             work.retryDate = nil
             guard valid(work) else { return }
             if let delivery = work.delivery {
+                guard work.phase != .approval || work.invitation != nil else {
+                    throw Notice("This draft prompt expired. Please start a new request.")
+                }
                 let ts = try await client.post(channel: work.channel, root: work.sources.last?.replyThread, text: delivery.text,
                                                id: delivery.id, mention: delivery.mention)
                 guard valid(work) else { return }
@@ -486,6 +557,13 @@ final class Coordinator: ObservableObject {
             var text: String?
             switch work.phase {
             case .planning:
+                if work.decision != nil {
+                    text = try await runInvitation(work, client: client)
+                    guard valid(work), let saved = item(work.id) else { return }
+                    work = saved
+                    work.phase = .done
+                    break
+                }
                 let helpers = usableHelpers
                 let plan = try await Plan.make(work, helpers: helpers, claudeKey: key)
                 guard valid(work) else { return }
@@ -496,14 +574,32 @@ final class Coordinator: ObservableObject {
                 case .clarify(let question):
                     text = question
                     work.phase = .waiting
-                case .review:
-                    guard !work.approved else { throw Notice("The coordinator cannot safely draft this reply.") }
-                    if work.channel.hasPrefix("D") && work.user != owner {
-                        text = "Please ask in an internal channel where the owner can review the request."
-                        work.phase = .done
+                case .status(let issue):
+                    work.phase = .done
+                    if canUseCodex, let result = try? await SlackInbox.issueStatus(issue, owner: owner, team: work.team) {
+                        text = result
                     } else {
+                        text = "I couldn’t verify a shareable status for that ticket."
+                    }
+                case .clerkyHelp:
+                    work.phase = .done
+                    text = canUseCodex ? await Invitation.help(owner: owner, team: work.team)
+                        : "See Clerky’s collaborator guide at https://help.clerky.com/article/2612-how-do-i-add-a-collaborator"
+                case .invite(let name, let access):
+                    work.phase = .done
+                    if work.channel.hasPrefix("D") {
+                        text = "Ask in an internal channel so the account owner can approve the invite there."
+                    } else if !canUseCodex {
+                        text = "Codex isn’t enabled on this Mac. A Clerky team admin can invite you."
+                    } else if work.user == owner {
+                        text = "I can only invite a teammate who requests access from their own Slack account."
+                    } else if let recipient = try? await SlackInbox.memberEmail(work.user, owner: owner, team: work.team) {
+                        let proposal = Invitation(teamName: name, access: access, recipient: recipient)
+                        work.invitation = proposal
                         work.phase = .approval
-                        text = "Can I use this conversation to reply here? Say “go ahead” or “skip”."
+                        text = proposal.question
+                    } else {
+                        text = "I couldn’t verify your work email from Slack. I didn’t send an invite."
                     }
                 case .delegate(let steps):
                     guard steps.allSatisfy({ preferences.helpers.contains($0.agent) }) else {

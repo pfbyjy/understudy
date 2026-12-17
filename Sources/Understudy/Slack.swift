@@ -310,33 +310,75 @@ final class SlackClient: @unchecked Sendable {
     }
 
     /// Recheck the exact saved request before using a later approval or sending a result.
-    func current(_ event: SlackEvent, bot: String) async throws -> Bool {
+    private func currentMessage(_ event: SlackEvent, bot: String) async throws -> Object? {
         let messages = try await thread(channel: event.channel, root: event.root, oldest: event.ts, latest: event.ts)
         guard let original = messages.first(where: { $0["ts"] as? String == event.ts }),
               original["type"] as? String == "message",
-              humanMessage(original, team: event.team, channel: event.channel, bot: bot) == event else {
-            return false
+              humanMessage(original, team: event.team, channel: event.channel, bot: bot) == event,
+              try await member(event.user, team: event.team) else { return nil }
+        return original
+    }
+
+    func current(_ event: SlackEvent, bot: String) async throws -> Bool {
+        try await currentMessage(event, bot: bot) != nil
+    }
+
+    private func plainReply(_ message: Object, event: SlackEvent, addressedTo bot: String? = nil) -> Bool {
+        guard message["thread_ts"] as? String == event.root, message["attachments"] == nil,
+              let raw = message["text"] as? String, !event.hasFiles, !event.text.hasPrefix("/"),
+              event.text.firstMatch(of: #/(?:^|\s)@[\w.-]+|<[@!]/#) == nil else { return false }
+        // Socket Mode can deliver a command addressed to this bot. Do not let
+        // removing a mention in the middle of a message turn it into a command.
+        var body = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let bot {
+            let tag = "<@\(bot)>"
+            if body.hasPrefix(tag), body.dropFirst(tag.count).first?.isWhitespace == true {
+                body.removeFirst(tag.count)
+            } else if body.hasSuffix(tag), body.dropLast(tag.count).last?.isWhitespace == true {
+                body.removeLast(tag.count)
+            }
         }
-        return try await member(event.user, team: event.team)
+        return !body.contains("<@") && !body.contains("<!")
+    }
+
+    /// The caller must also match the saved sender, thread and time to the open approval.
+    func verifiedReply(_ event: SlackEvent, bot: String) async throws -> Bool {
+        guard event.ts > event.root, !event.channel.hasPrefix("D"),
+              let message = try await currentMessage(event, bot: bot) else { return false }
+        return plainReply(message, event: event, addressedTo: bot)
+    }
+
+    func verifiedPrompt(_ work: Work, bot: String, owner: String, question: String) async throws -> Bool {
+        let messages = try await thread(channel: work.channel, root: work.root, oldest: work.cursor, latest: work.cursor)
+        guard let prompt = messages.first(where: { $0["ts"] as? String == work.cursor }),
+              prompt["thread_ts"] as? String == work.root, prompt["user"] as? String == bot,
+              prompt["edited"] == nil, fromWorkspace(prompt, team: work.team),
+              let blocks = prompt["blocks"] as? [Object], blocks.count == 2,
+              let tag = blocks.first?["text"] as? Object, let body = blocks.last?["text"] as? Object,
+              tag["text"] as? String == "<@\(owner)>", body["type"] as? String == "plain_text",
+              body["text"] as? String == question else { return false }
+        return true
     }
 
     func reply(team: String, channel: String, root: String, after notice: String,
-               user: String, bot: String, ignoring: Set<String>) async throws -> SlackEvent? {
+               user: String, bot: String, ignoring: Set<String>, forApproval: Bool = false) async throws -> SlackEvent? {
         let messages = try await thread(channel: channel, root: root, oldest: notice)
-        // Do not scan past a different speaker, edit, attachment or unrelated exchange.
         guard let question = messages.first(where: { $0["ts"] as? String == notice }),
               question["user"] as? String == bot, question["edited"] == nil,
               question["thread_ts"] as? String == root, fromWorkspace(question, team: team),
               let answer = messages.first(where: {
                   guard let ts = $0["ts"] as? String, ts > notice else { return false }
+                  // For approvals only, a coworker or app replying first must not
+                  // hide the owner's decision. Validate the first owner reply below.
+                  if forApproval, $0["user"] as? String != user {
+                      if let other = $0["user"] as? String, isUser(other) || other == "USLACKBOT" { return false }
+                      if $0["bot_id"] != nil || $0["app_id"] != nil || $0["bot_profile"] != nil { return false }
+                  }
                   return !ignoring.contains("\(team)/\(channel)/\(ts)")
               }),
               answer["type"] as? String == "message", answer["user"] as? String == user,
-              answer["thread_ts"] as? String == root, answer["attachments"] == nil,
-              let raw = answer["text"] as? String, !raw.contains("<@"), !raw.contains("<!"),
               let event = humanMessage(answer, team: team, channel: channel, bot: bot),
-              !event.hasFiles, !event.text.hasPrefix("/"),
-              event.text.firstMatch(of: #/(?:^|\s)@[\w.-]+|<[@!]/#) == nil,
+              event.root == root, plainReply(answer, event: event),
               try await member(user, team: team) else { return nil }
         return event
     }

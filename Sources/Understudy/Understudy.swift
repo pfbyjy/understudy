@@ -17,6 +17,14 @@ private struct Enrollment: Decodable {
 enum Understudy {
     @MainActor static func main() {
         switch CommandLine.arguments.dropFirst().first {
+        case "--clarify":
+            guard CommandLine.arguments.count == 3, isatty(STDIN_FILENO) == 0,
+                  let question = readLine(), question.count <= 800, !LocalAgent.containsSecret(question),
+                  Coordinator(start: false).clarify(CommandLine.arguments[2], question: question) else {
+                print("Quit Understudy and choose one pending channel request. Pipe in a short question.")
+                exit(1)
+            }
+            print("Saved the question. Understudy will check the original request before posting it.")
         case "--connect":
             Task { @MainActor in
                 do {

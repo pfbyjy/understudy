@@ -67,6 +67,11 @@ struct Work: Identifiable, Codable {
     var wake: Date?
     var revision = 0
     var approved = false
+    // Old approvals covered drafts only. A service operation also needs its
+    // exact proposal and the owner's later message from this same thread.
+    var invitation: Invitation?
+    var decision: SlackEvent?
+    var startedAt: Date?
     mutating func note(_ author: String, _ text: String) {
         history.append(Update(author: author, text: text))
         updated = Date()

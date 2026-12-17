@@ -4,7 +4,7 @@ A stand-in that knows your work.
 
 Send your coordinator a direct message in Slack. Ask “What needs me?” or “How did the picnic invitation turn out?” Follow up in the same conversation. You can ask in your own words.
 
-Coworkers mention your coordinator in an internal Slack channel. It asks for missing details and posts the answer in that thread. If a request needs your approval, it tags you there. Only you can reply `approve` or `skip` to decide. Your private conversation stays separate.
+Coworkers mention your coordinator in an internal Slack channel. It answers and asks for missing details in that thread. Routine replies need no approval. Your private conversation stays separate.
 
 Your Mac or Mac mini runs the agents. Understudy saves completed steps and checks for replies. If you quit and reopen the app, it can continue from the last saved step.
 
@@ -50,10 +50,20 @@ Mention the actual app from Slack’s picker. For example, send “@understudy.a
 
 Channel status is visible only to the person who asked. The owner can see progress across requests. Each other person sees their own requests. Understudy keeps conversations separate by requester and thread. Each plan can contain up to three ordered subagent steps. Later steps can use earlier results.
 
+## When Codex can act
+
+Choose Codex as coordinator or turn it on as a subagent. Use the same Slack account in Codex and Understudy.
+
+- Ask for the status of one Linear issue by its key. Understudy checks that the team is public in the connected Linear workspace. It shares only the issue key and status. Make sure this is appropriate for everyone in your Slack workspace.
+- Ask how Clerky invitations work. Codex can check the public help page in the built-in browser.
+- Ask for a Clerky invitation for yourself in a channel. Give the team name and access level. Understudy uses the requester’s Slack email and asks the Mac owner about this one invitation. The owner can reply `go ahead` or `skip` in the thread within one hour. Other people cannot approve, even if they reply first.
+
+Codex needs the built-in browser signed in to Clerky with the owner’s work email. It checks the account, team, permissions and existing invites. A sign-in screen or a separate permission request can stop it. If it cannot confirm the outcome, check Clerky before you try again. Stopping a task cannot undo an invite that was already sent.
+
 ## Access and limits
 
 - Only full members of the installed Slack workspace can start work. Guest accounts, other bots and shared channels are excluded.
-- This version works with text and the Slack context you enable. It does not open Slack files, browse your Mac, read company repositories, log in to other services or take outside actions. Approval covers a text draft in that thread only.
+- Ordinary replies and helper tasks run without account tools. The separate Codex browser task gets a fixed job and the fields it needs. Slack messages cannot supply commands or choose a website. The browser agent follows instructions to stay in its own tab. Understudy does not give coworkers a terminal, access to your files or a way to approve other operations.
 - Understudy checks for common secrets and sensitive topics. These checks can miss things. Keep private data and credentials out of requests. Local agents can send text to their model providers and use your account quota.
 - The Mac stores tokens and an encryption key in the login keychain. The encrypted request history stays in `~/Library/Application Support/Understudy`. Slack and the model providers have their own retention rules.
 - To check setup and saved progress from Terminal, run `./scripts/setup.sh --status` in this folder. It shows the saved connection, local agents, task codes and subagent progress. A saved connection does not confirm live access. Check the app for current Slack status.
