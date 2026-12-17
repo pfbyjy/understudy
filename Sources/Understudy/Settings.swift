@@ -100,36 +100,49 @@ struct SetupView: View {
                 ForEach(LocalAgent.allCases.filter { $0 != lead }) { agent in
                     HStack(spacing: 9) {
                         AgentMark(agent: agent, size: 24)
-                        Toggle(isOn: Binding(get: { model.preferences.helpers.contains(agent) }, set: { enabled in
-                            var selected = model.preferences.helpers
-                            if enabled { selected.insert(agent) } else { selected.remove(agent) }
-                            model.setAgents(lead: lead, helpers: selected)
-                        })) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(agent.title)
                             if let hint = availability(agent) { Text(hint).font(.caption).foregroundStyle(.secondary) }
                         }
+                        Spacer()
+                        Toggle(agent.title, isOn: Binding(get: { model.preferences.helpers.contains(agent) }, set: { enabled in
+                            var selected = model.preferences.helpers
+                            if enabled { selected.insert(agent) } else { selected.remove(agent) }
+                            model.setAgents(lead: lead, helpers: selected)
+                        })).labelsHidden()
                         .disabled(availability(agent) != nil && !model.preferences.helpers.contains(agent))
                     }
                 }
             }
             group("Connection") {
-                Toggle(isOn: Binding(get: { model.personalSlack }, set: { model.setPersonalSlack($0) })) {
-                    Text("My Slack mentions and DMs")
-                    Text(model.personalSlack ? model.inboxStatus : "Use the Slack account connected to Codex.")
-                        .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("My Slack mentions and DMs")
+                        Text(model.personalSlack ? model.inboxStatus : "Use the Slack account connected to Codex.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Toggle("My Slack mentions and DMs", isOn: Binding(
+                        get: { model.personalSlack }, set: { model.setPersonalSlack($0) }
+                    )).labelsHidden()
                 }
                 Divider()
-                Toggle("Open at login", isOn: Binding(get: { login }, set: { enabled in
-                    do {
-                        if enabled { try SMAppService.mainApp.register() }
-                        else { try SMAppService.mainApp.unregister() }
-                        login = SMAppService.mainApp.status == .enabled
-                        if enabled && !login { SMAppService.openSystemSettingsLoginItems() }
-                    } catch { model.problem = "Check Login Items in System Settings." }
-                }))
+                HStack {
+                    Text("Open at login")
+                    Spacer()
+                    Toggle("Open at login", isOn: Binding(get: { login }, set: { enabled in
+                        do {
+                            if enabled { try SMAppService.mainApp.register() }
+                            else { try SMAppService.mainApp.unregister() }
+                            login = SMAppService.mainApp.status == .enabled
+                            if enabled && !login { SMAppService.openSystemSettingsLoginItems() }
+                        } catch { model.problem = "Check Login Items in System Settings." }
+                    })).labelsHidden()
+                }
             }
             HStack {
-                Button("Edit connection…") { editing = true }.buttonStyle(.link)
+                Button("Edit connection…") { editing = true }.buttonStyle(.plain).foregroundStyle(Color.violet)
                 Spacer()
                 if !connected { Button("Reconnect") { model.reconnect() } }
             }.padding(.horizontal, 3)

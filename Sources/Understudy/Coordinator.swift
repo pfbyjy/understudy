@@ -52,7 +52,7 @@ final class Coordinator: ObservableObject {
                     archive.preferences.helpers = Set(available.dropFirst())
                 }
             }
-            if start { reconnect(); runNextTurn() }
+            if start { reconnect() }
         } catch {
             problem = (error as? Notice)?.errorDescription ?? "Could not open the saved requests. Reopen Understudy."
         }
@@ -110,7 +110,7 @@ final class Coordinator: ObservableObject {
             $0.preferences = settings
             if firstConnection && personalSlack { $0.personalSlack = true }
         }) else { throw Notice("Could not save the connection.") }
-        if start { reconnect(); runNextTurn() }
+        if start { reconnect() }
     }
 
     func setAgents(lead: LocalAgent, helpers: Set<LocalAgent>) {
@@ -137,6 +137,7 @@ final class Coordinator: ObservableObject {
         client = slack
         problem = nil
         connection = "Connecting"
+        if personalSlack { inboxStatus = "Waiting for Slack" }
         let config = preferences
         listener = Task {
             await slack.listen(team: config.team, bot: config.bot, onEvent: { event in
@@ -156,7 +157,10 @@ final class Coordinator: ObservableObject {
     private func changed(_ state: String, from slack: SlackClient) {
         guard client === slack else { return }
         connection = state
-        if state == "Connected" { tick() }
+        if state == "Connected" {
+            if personalSlack { nextFetch = .distantPast }
+            tick()
+        }
     }
 
     // Save the task and its Slack receipt together before acknowledging a socket event.
@@ -312,7 +316,7 @@ final class Coordinator: ObservableObject {
         }
         let thread = items.filter { $0.channel == event.channel && $0.root == event.root && $0.team == event.team }
         let pendingReview = thread.contains { $0.phase == .approval }
-        let decision = text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!"))
+        let decision = text.lowercased().replacing(#/[.!]+$/#, with: "")
         if pendingReview && ["approve", "go ahead", "skip", "decline"].contains(decision) {
             let open = thread.filter { $0.phase == .approval && !$0.cursor.isEmpty && event.ts > $0.cursor }
             if event.user == preferences.owner, open.count == 1, let work = open.first, work.delivery == nil {
