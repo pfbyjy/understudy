@@ -56,6 +56,7 @@ private struct UnderstudyApp: App {
                 .environmentObject(model)
                 .frame(minWidth: 780, minHeight: 540)
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 990, height: 680)
         .commands {
             CommandGroup(after: .appSettings) {

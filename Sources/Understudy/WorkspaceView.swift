@@ -1,193 +1,5 @@
 import SwiftUI
 
-private struct ConnectionLabel: View {
-    @EnvironmentObject private var model: Coordinator
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(model.connection == "Connected" ? Color.green : .orange)
-                .frame(width: 7, height: 7)
-            Text(model.connection)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private enum Pane: String, CaseIterable, Identifiable {
-    case slack = "Slack", coordinator = "Coordinator", helpers = "Helpers"
-    var id: Self { self }
-    var symbol: String {
-        switch self {
-        case .slack: return "number"
-        case .coordinator: return "person.crop.circle"
-        case .helpers: return "person.2"
-        }
-    }
-}
-
-struct SetupView: View {
-    var body: some View {
-        TabView {
-            ForEach(Pane.allCases) { pane in
-                SetupPane(pane: pane).tabItem { Label(pane.rawValue, systemImage: pane.symbol) }
-            }
-        }
-        .frame(width: 500, height: 475)
-    }
-}
-
-private struct SetupPane: View {
-    let pane: Pane
-    @EnvironmentObject private var model: Coordinator
-    @ViewState private var owner = ""
-    @ViewState private var botToken = ""
-    @ViewState private var appToken = ""
-    @ViewState private var claudeKey = ""
-    @ViewState private var saving = false
-    @ViewState private var error: String?
-
-    private var configured: Bool { !model.preferences.bot.isEmpty }
-    private var missingDetails: Bool {
-        owner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-        (!configured && (botToken.isEmpty || appToken.isEmpty))
-    }
-
-    var body: some View {
-        Form {
-            switch pane {
-            case .slack: accounts
-            case .coordinator: coordinator
-            case .helpers: helpers
-            }
-        }
-        .formStyle(.grouped)
-        .disabled(saving)
-        .onAppear { owner = model.preferences.owner }
-        .onDisappear { clearSecrets() }
-    }
-
-    @ViewBuilder
-    private var accounts: some View {
-        Section {
-            LabeledContent(configured ? "@\(model.preferences.name)" : "Slack") {
-                ConnectionLabel()
-            }
-            TextField("Your member ID", text: $owner)
-            SecureField("Bot token", text: $botToken, prompt: Text(configured ? "Saved" : "xoxb-…"))
-            SecureField("App token", text: $appToken, prompt: Text(configured ? "Saved" : "xapp-…"))
-        } header: {
-            Text("Slack")
-        } footer: {
-            Text("On your Slack profile, open More and select Copy member ID.")
-        }
-        Section("Claude Code") {
-            SecureField("API key", text: $claudeKey, prompt: Text(model.hasClaudeKey ? "Saved" : "Optional"))
-        }
-        HStack {
-            if saving {
-                ProgressView().controlSize(.small)
-                Text("Connecting…")
-            } else {
-                Text("Leave saved fields blank to keep them.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button(configured ? "Save and reconnect" : "Connect to Slack") {
-                save()
-            }
-            .keyboardShortcut(.defaultAction)
-            .disabled(missingDetails)
-        }
-        if let message = error ?? model.problem {
-            Label(message, systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func clearSecrets() {
-        botToken = ""
-        appToken = ""
-        claudeKey = ""
-    }
-
-    private func save() {
-        saving = true
-        error = nil
-        Task {
-            defer { saving = false }
-            do {
-                try await model.connect(
-                    owner: owner.trimmingCharacters(in: .whitespacesAndNewlines),
-                    botToken: botToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                    appToken: appToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                    claudeKey: claudeKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                )
-                clearSecrets()
-            } catch {
-                self.error = error.localizedDescription
-            }
-        }
-    }
-
-    private var coordinator: some View {
-        Section {
-            Picker("Coordinator", selection: Binding(
-                get: { model.preferences.lead },
-                set: { lead in
-                    model.setAgents(lead: lead, helpers: model.preferences.helpers.subtracting([lead]))
-                }
-            )) {
-                ForEach(LocalAgent.allCases) { agent in
-                    Text(agent.title).tag(agent)
-                }
-            }
-            .pickerStyle(.radioGroup)
-            .labelsHidden()
-            if let hint = requirement(model.preferences.lead) {
-                Label(hint, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.secondary)
-            }
-        } header: {
-            Text("Who leads new requests?")
-        } footer: {
-            Text("The coordinator plans the work and replies in Slack. Changing it pauses open requests. Resume them when you’re ready.")
-        }
-    }
-
-    private var helpers: some View {
-        Section {
-            ForEach(LocalAgent.allCases.filter { $0 != model.preferences.lead }) { agent in
-                Toggle(isOn: helperSelection(agent)) {
-                    Text(agent.title)
-                    if let hint = requirement(agent) { Text(hint) }
-                }
-                .toggleStyle(.switch)
-            }
-        } header: {
-            Text("Who can help \(model.preferences.lead.title)?")
-        } footer: {
-            Text("Turning off a helper pauses requests that use it. Turn both off to let the coordinator work alone.")
-        }
-    }
-
-    private func requirement(_ agent: LocalAgent) -> String? {
-        if !agent.installed { return "Install \(agent.title) on this Mac." }
-        if agent == .claude && !model.hasClaudeKey { return "Add a Claude API key in Slack settings." }
-        return nil
-    }
-
-    private func helperSelection(_ agent: LocalAgent) -> Binding<Bool> {
-        Binding(get: { model.preferences.helpers.contains(agent) }, set: { enabled in
-            var helpers = model.preferences.helpers
-            if enabled { helpers.insert(agent) } else { helpers.remove(agent) }
-            model.setAgents(lead: model.preferences.lead, helpers: helpers)
-        })
-    }
-}
-
 private extension Phase {
     var symbol: String {
         switch self {
@@ -267,161 +79,8 @@ private extension Work {
     }
 }
 
-private struct TaskStatus: View {
-    @EnvironmentObject private var model: Coordinator
-    let item: Work
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: item.phase.symbol)
-                .font(.system(size: 18))
-                .foregroundStyle(item.phase.tint)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(item.currentState).fontWeight(.semibold)
-                Text(item.explanation)
-                    .foregroundStyle(item.phase == .approval ? .primary : .secondary)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                if !item.phase.closed {
-                    HStack(spacing: 8) {
-                        if item.phase == .approval {
-                            Button("Decline") { model.cancel(item.id) }
-                            Button("Approve once") { model.approve(item.id) }
-                                .buttonStyle(.borderedProminent)
-                        } else if item.phase == .paused || item.phase == .failed {
-                            Button("Cancel task", role: .destructive) { model.cancel(item.id) }
-                            Button("Resume") { model.resume(item.id) }
-                                .buttonStyle(.borderedProminent)
-                        } else if item.phase.active || item.phase == .scheduled {
-                            Button("Pause", systemImage: "pause") { model.pause(item.id) }
-                        } else if item.phase == .waiting, let link = item.link {
-                            Link("Reply in Slack", destination: link)
-                        }
-                    }
-                    .padding(.top, 4)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(16)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.quaternary))
-        .accessibilityElement(children: .contain)
-        .onChange(of: item.currentState) { _, state in
-            AccessibilityNotification.Announcement(state).post()
-        }
-    }
-}
-
-private struct TaskDetail: View {
-    let item: Work
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ViewState private var copied = false
-
-    private var result: Update? { item.phase == .done ? item.lastReply : nil }
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(item.heading.displayText)
-                        .font(.system(size: 22, weight: .semibold))
-                        .textSelection(.enabled)
-                    HStack {
-                        if let link = item.link, result == nil && item.phase != .waiting {
-                            Link("Open in Slack", destination: link)
-                        } else {
-                            Text("Slack")
-                        }
-                        Text("·")
-                        if let name = item.requesterName {
-                            Text(name.displayText).lineLimit(1)
-                            Text("·")
-                        }
-                        Text(item.lead.title)
-                        Text("·")
-                        Text(item.code).monospaced().textSelection(.enabled)
-                    }
-                    .foregroundStyle(.secondary)
-                }
-                TaskStatus(item: item)
-                if let result {
-                    resultSection(result.text.displayText)
-                }
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("History").font(.headline)
-                    ForEach(item.history) { update in
-                        historyRow(update)
-                    }
-                }
-            }
-            .padding(28)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    private func resultSection(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Result").font(.headline)
-                Spacer()
-                Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    copied = NSPasteboard.general.setString(text, forType: .string)
-                }
-                .task(id: copied) {
-                    guard copied else { return }
-                    try? await Task.sleep(for: .seconds(2))
-                    copied = false
-                }
-                if let link = item.link {
-                    Link("Open in Slack", destination: link)
-                }
-            }
-            Text(text)
-                .textSelection(.enabled)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func historyRow(_ update: Update) -> some View {
-        let latest = item.history.last?.id == update.id
-        let live = latest && item.phase.active
-        return HStack(alignment: .top, spacing: 9) {
-            Group {
-                if live && !reduceMotion {
-                    ProgressView().controlSize(.small).accessibilityLabel("Working")
-                } else {
-                    Image(systemName: latest ? item.phase.symbol : "circle.fill")
-                        .font(.system(size: latest ? 13 : 6))
-                        .foregroundStyle(latest ? item.phase.tint : .secondary)
-                }
-            }
-            .frame(width: 16, height: 17)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(update.author.displayText).fontWeight(.medium)
-                    Spacer()
-                    Text(update.date, format: .dateTime.month(.abbreviated).day().hour().minute())
-                        .foregroundStyle(.secondary)
-                        .font(.system(size: 11))
-                }
-                Text(update.id == result?.id ? "Prepared the reply." : update.text.displayText)
-                    .textSelection(.enabled)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
 private enum RequestGroup: String, CaseIterable {
-    case attention = "Needs You", active = "Active", paused = "Paused", completed = "Completed"
+    case attention = "Needs you", active = "Working", paused = "Paused", completed = "Done"
 
     init(_ item: Work) {
         switch item.phase {
@@ -434,152 +93,393 @@ private enum RequestGroup: String, CaseIterable {
     }
 }
 
-struct WorkspaceView: View {
-    @EnvironmentObject private var model: Coordinator
-    private enum Selection: Hashable {
-        case request(UUID), setup(Pane)
-    }
-    @ViewState private var selection: Selection?
-    @ViewState private var search = ""
-    @ViewState private var promptCopied = false
 
-    private var matches: [Work] {
-        model.items.filter { item in
-            search.isEmpty || (item.sources.first?.text ?? item.title).displayText.localizedCaseInsensitiveContains(search) ||
-                item.code.localizedCaseInsensitiveContains(search)
-        }.sorted { $0.updated > $1.updated }
+private struct RequestRow: View {
+    let work: Work
+    let selected: Bool
+    @ViewState private var hover = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                Image(systemName: work.phase.symbol)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(work.phase.tint)
+                Text(work.requesterName ?? "Slack").fontWeight(.medium).lineLimit(1)
+                Spacer()
+                Text(work.updated, style: .time).foregroundStyle(Color.subtle).font(.system(size: 11))
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(Color.bodyInk)
+            Text(work.heading.displayText)
+                .font(.system(size: 13.5, weight: .semibold))
+                .lineSpacing(1.5)
+                .foregroundStyle(Color.titleInk)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            if !work.phase.closed {
+                Text(work.currentState).font(.system(size: 11.5)).foregroundStyle(Color.subtle).lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(selected ? Color.violet.opacity(0.12) : (hover ? Color.hair : Color.clear),
+                    in: RoundedRectangle(cornerRadius: 10))
+        .overlay(alignment: .leading) {
+            if selected { Capsule().fill(Color.violet).frame(width: 3).padding(.vertical, 14) }
+        }
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+private struct AgentLine: View {
+    let agent: LocalAgent
+    let state: String
+    var body: some View {
+        HStack(spacing: 9) {
+            AgentMark(agent: agent, size: 32)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(agent.title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                    .foregroundStyle(Color.titleInk)
+                Text(state).font(.system(size: 11.5)).foregroundStyle(Color.subtle)
+            }
+        }
+    }
+}
+
+private struct TaskDetail: View {
+    @EnvironmentObject private var model: Coordinator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var expanded = false
+    @ViewState private var copied = false
+    let item: Work
+
+    private var accent: Color {
+        switch item.phase {
+        case .done: return .good
+        case .approval, .waiting, .failed: return .attention
+        default: return .violet
+        }
+    }
+    private var person: String { item.requesterName ?? "Slack teammate" }
+    private var latest: String { item.sources.last?.text.displayText ?? item.title.displayText }
+    private var status: String {
+        if item.phase == .done && item.delivery == nil { return "Sent in Slack" }
+        if item.phase == .waiting { return "Waiting for \(person)" }
+        if item.phase == .approval { return "Your approval is needed" }
+        if item.phase == .working, let step = item.steps.first(where: { $0.result == nil }) {
+            return "\(step.agent.title) is working"
+        }
+        return item.currentState
+    }
+    private var bodyText: String {
+        switch item.phase {
+        case .done: return item.lastReply?.text.displayText ?? "The reply is ready."
+        case .approval: return "Let \(item.lead.title) use the text in this thread to draft a reply here? This grants no access to other accounts."
+        default: return item.explanation
+        }
     }
 
     var body: some View {
-        let tasks = matches
-        let groups = Dictionary(grouping: tasks, by: RequestGroup.init)
-        NavigationSplitView {
-            List(selection: $selection) {
-                ForEach(RequestGroup.allCases, id: \.self) { group in
-                    if let rows = groups[group] {
-                        Section {
-                            ForEach(rows) { item in
-                                row(item).tag(Selection.request(item.id))
-                            }
-                        } header: {
-                            Text(group.rawValue).font(.system(size: 11, weight: .semibold))
-                        }
-                    }
-                }
-                Section {
-                    ForEach(Pane.allCases) { pane in
-                        HStack {
-                            Label(pane.rawValue, systemImage: pane.symbol)
-                            Spacer()
-                            switch pane {
-                            case .coordinator: Text(model.preferences.lead.title).foregroundStyle(.secondary)
-                            case .helpers: Text("\(model.preferences.helpers.count) of \(LocalAgent.allCases.count - 1)")
-                                    .foregroundStyle(.secondary)
-                            case .slack: EmptyView()
-                            }
-                        }
-                        .tag(Selection.setup(pane))
-                    }
-                } header: {
-                    Text("Setup").font(.system(size: 11, weight: .semibold))
-                }
-            }
-            .listStyle(.sidebar)
-            .safeAreaInset(edge: .top, spacing: 0) { connection }
-            .navigationSplitViewColumnWidth(min: 235, ideal: 280, max: 380)
-        } detail: {
-            if case let .setup(pane) = selection {
-                SetupPane(pane: pane).id(pane).navigationTitle(pane.rawValue)
-            } else if model.items.isEmpty {
-                empty
-            } else if tasks.isEmpty {
-                ContentUnavailableView.search(text: search)
-            } else if case let .request(id) = selection, let selected = tasks.first(where: { $0.id == id }) {
-                TaskDetail(item: selected).id(id)
-            } else {
-                ContentUnavailableView("Select a request", systemImage: "sidebar.left")
-            }
-        }
-        .searchable(text: $search, placement: .toolbar, prompt: "Search requests")
-        .onChange(of: tasks.map(\.id), initial: true) { _, ids in
-            if case .setup = selection { return }
-            if case let .request(id) = selection, ids.contains(id) { return }
-            selection = RequestGroup.allCases.lazy.compactMap { groups[$0]?.first?.id }.first.map(Selection.request)
-        }
-        .onChange(of: search) { _, query in
-            if case .setup = selection, !query.isEmpty {
-                selection = tasks.first.map { .request($0.id) }
-            }
-        }
-        .font(.system(size: 13))
-        .tint(.blue)
-        .frame(minWidth: 780, minHeight: 490)
-    }
-
-    private var connection: some View {
-        Button {
-            selection = .setup(.slack)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "macmini").font(.system(size: 22))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Slack on this Mac").fontWeight(.semibold)
-                    ConnectionLabel().font(.system(size: 11)).foregroundStyle(.secondary)
-                }
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "tray").font(.system(size: 13))
+                Text("Requests").fontWeight(.medium)
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).opacity(0.65)
+                Text(RequestGroup(item).rawValue)
                 Spacer()
-                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                if let link = item.link {
+                    Link(destination: link) {
+                        HStack(spacing: 6) {
+                            Text("Open in Slack")
+                            Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .semibold))
+                        }
+                    }.foregroundStyle(Color.bodyInk)
+                }
+                Menu {
+                    Button("Copy task code") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(item.code, forType: .string)
+                    }
+                    if !item.phase.closed && item.phase != .approval {
+                        Button("Cancel request", role: .destructive) { model.cancel(item.id) }
+                    }
+                } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24).contentShape(Rectangle()) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Request actions")
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
+            .font(.system(size: 12.5)).foregroundStyle(Color.subtle)
+            .padding(.horizontal, 28).frame(height: 54)
+            Rectangle().fill(Color.hair).frame(height: 1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 15) {
+                        HStack(spacing: 9) {
+                            Text(String(person.prefix(1)).uppercased())
+                                .font(.system(size: 12, weight: .bold)).foregroundStyle(Color.violet)
+                                .frame(width: 27, height: 27).background(Color.violet.opacity(0.15), in: Circle())
+                            Text(person.displayText).foregroundStyle(Color.titleInk).fontWeight(.semibold)
+                            Text("·").foregroundStyle(Color.subtle)
+                            Text(item.history.first?.date ?? item.updated, format: .dateTime.month(.abbreviated).day().hour().minute())
+                                .foregroundStyle(Color.subtle)
+                        }.font(.system(size: 13))
+                        Text(item.heading.displayText)
+                            .font(.system(size: 25, weight: .semibold)).tracking(-0.55)
+                            .foregroundStyle(Color.titleInk).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        if latest != item.heading.displayText {
+                            let first = item.heading.displayText
+                            let description = latest.hasPrefix(first) && item.sources.count == 1
+                                ? String(latest.dropFirst(first.count)).trimmingCharacters(in: .whitespacesAndNewlines) : latest
+                            Text(description).font(.system(size: 14)).foregroundStyle(Color.bodyInk)
+                                .lineSpacing(4).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    focus
+                    if !item.steps.isEmpty {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("Handoff").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.bodyInk)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 14) {
+                                    AgentLine(agent: item.lead, state: "Coordinator")
+                                    ForEach(item.steps.indices, id: \.self) { i in
+                                        let step = item.steps[i]
+                                        Image(systemName: "arrow.right").foregroundStyle(Color.subtle.opacity(0.7))
+                                        AgentLine(agent: step.agent, state: step.result != nil ? "Done" :
+                                            (item.phase == .working && i == item.steps.firstIndex(where: { $0.result == nil }) ? "Working" : "Waiting"))
+                                            .help(step.task)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle().fill(Color.hair).frame(height: 1)
+                    VStack(alignment: .leading, spacing: 16) {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { expanded.toggle() }
+                        } label: {
+                            HStack(spacing: 9) {
+                                Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
+                                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                                Text("Activity").fontWeight(.semibold)
+                                Text("\(item.history.count)").font(.system(size: 11, weight: .medium))
+                                    .padding(.horizontal, 6).padding(.vertical, 2).background(Color.hair, in: Capsule())
+                                Spacer()
+                                Text(item.updated, style: .relative).font(.system(size: 11.5))
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).foregroundStyle(Color.subtle)
+                        if expanded {
+                            ForEach(item.history.reversed()) { update in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text(update.author == "Requester" ? person.displayText : update.author).fontWeight(.medium)
+                                        Spacer()
+                                        Text(update.date, style: .time).font(.caption).foregroundStyle(Color.subtle)
+                                    }
+                                    Text(update.text.displayText).foregroundStyle(Color.bodyInk)
+                                        .lineSpacing(3).textSelection(.enabled)
+                                }
+                                .padding(.leading, 18)
+                            }
+                        }
+                    }
+                }
+                .font(.system(size: 13)).padding(.horizontal, 36).padding(.vertical, 30)
+                .frame(maxWidth: 790, alignment: .leading).frame(maxWidth: .infinity)
+            }
         }
-        .buttonStyle(.plain)
-        .help("Open Slack settings")
     }
 
-    private func row(_ item: Work) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: item.phase.symbol)
-                .foregroundStyle(selection == .request(item.id) ? Color.primary : item.phase.tint)
-                .frame(width: 16, height: 17)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.heading.displayText).fontWeight(.medium).lineLimit(1)
-                Text(item.currentState).foregroundStyle(.secondary).font(.system(size: 11)).lineLimit(1)
+    private var focus: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 8) {
+                if item.phase.active && !reduceMotion {
+                    ProgressView().controlSize(.small).accessibilityLabel("Working")
+                } else {
+                    Image(systemName: item.phase.symbol).font(.system(size: 15, weight: .medium))
+                }
+                Text(status).font(.system(size: 13, weight: .semibold))
+                Spacer()
+                if item.phase == .done {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        copied = NSPasteboard.general.setString(bodyText, forType: .string)
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    }.buttonStyle(.plain).foregroundStyle(Color.subtle).help("Copy the reply")
+                        .accessibilityLabel(copied ? "Copied" : "Copy the reply")
+                        .task(id: copied) {
+                            if copied {
+                                try? await Task.sleep(for: .seconds(2))
+                                copied = false
+                            }
+                        }
+                }
+            }.foregroundStyle(accent)
+            Text(bodyText).font(.system(size: 15, weight: .regular)).lineSpacing(4)
+                .foregroundStyle(Color.titleInk).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            if !item.phase.closed {
+                HStack(spacing: 8) {
+                    if item.phase == .approval {
+                        Button("Approve once") { model.approve(item.id) }.buttonStyle(.borderedProminent)
+                        Button("Decline") { model.cancel(item.id) }
+                    } else if item.phase == .paused || item.phase == .failed {
+                        Button("Resume") { model.resume(item.id) }.buttonStyle(.borderedProminent)
+                    } else if item.phase.active || item.phase == .scheduled {
+                        Button("Pause", systemImage: "pause") { model.pause(item.id) }
+                    } else if item.phase == .waiting, let link = item.link {
+                        Link("Reply in Slack", destination: link).fontWeight(.medium).foregroundStyle(accent)
+                    }
+                }.controlSize(.regular).padding(.top, 2)
             }
         }
-        .padding(.vertical, 5)
+        .padding(19).frame(maxWidth: .infinity, alignment: .leading)
+        .background(accent.opacity(0.069), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(accent.opacity(0.19)))
+        .onChange(of: status) { _, state in AccessibilityNotification.Announcement(state).post() }
+    }
+}
+
+struct WorkspaceView: View {
+    @EnvironmentObject private var model: Coordinator
+    @ViewState private var selection: UUID?
+    @ViewState private var search = ""
+    @ViewState private var promptCopied = false
+    @FocusState private var searching: Bool
+
+    private var filtered: [Work] {
+        model.items.filter { work in
+            search.isEmpty || [work.heading, work.requesterName ?? "", work.code]
+                .contains(where: { $0.localizedCaseInsensitiveContains(search) }) ||
+                work.sources.contains(where: { $0.text.localizedCaseInsensitiveContains(search) })
+        }
+    }
+
+    var body: some View {
+        let groups = Dictionary(grouping: filtered, by: RequestGroup.init)
+        let ordered = RequestGroup.allCases.flatMap { groups[$0] ?? [] }
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    UnderstudyMark(size: 31)
+                    Text("Understudy").font(.system(size: 17, weight: .semibold)).tracking(-0.4)
+                    Spacer()
+                    SettingsLink {
+                        Image(systemName: "gearshape").font(.system(size: 15))
+                            .foregroundStyle(Color.subtle).frame(width: 25, height: 25)
+                    }.buttonStyle(.plain).help("Slack and agents").accessibilityLabel("Settings")
+                }
+                .padding(.top, 40).padding(.horizontal, 20).padding(.bottom, 19)
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(Color.subtle)
+                    TextField("Search requests", text: $search).textFieldStyle(.plain).focused($searching)
+                    if !search.isEmpty {
+                        Button { search = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(Color.subtle)
+                        }.help("Clear search").buttonStyle(.plain)
+                    } else {
+                        Text("⌘F").font(.system(size: 11)).foregroundStyle(Color.subtle)
+                    }
+                }
+                .font(.system(size: 12.5)).padding(.horizontal, 11).frame(height: 32)
+                .background(Color.paper.opacity(0.68), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(searching ? Color.violet : Color.hair))
+                .padding(.horizontal, 18)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(RequestGroup.allCases, id: \.self) { group in
+                            if let list = groups[group] {
+                                HStack(spacing: 7) {
+                                    Text(group.rawValue).fontWeight(.semibold)
+                                    Text("\(list.count)").monospacedDigit().opacity(0.82)
+                                }.font(.system(size: 12)).foregroundStyle(Color.subtle)
+                                    .padding(.leading, 10).padding(.top, 19).padding(.bottom, 5)
+                                ForEach(list) { work in
+                                    Button { selection = work.id } label: {
+                                        RequestRow(work: work, selected: work.id == selection)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }.padding(.horizontal, 12).padding(.bottom, 14)
+                }
+                Rectangle().fill(Color.hair).frame(height: 1)
+                HStack(spacing: 11) {
+                    Image(systemName: "macmini").font(.system(size: 18))
+                        .foregroundStyle(Color.subtle).frame(width: 30, height: 30)
+                        .overlay(alignment: .bottomTrailing) {
+                            Circle().fill(model.connection == "Connected" ? Color.good : Color.attention)
+                                .frame(width: 9, height: 9).overlay(Circle().stroke(Color.rail, lineWidth: 1.5))
+                        }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.preferences.name.isEmpty ? "This Mac" : "@\(model.preferences.name)")
+                            .font(.system(size: 13, weight: .medium)).lineLimit(1)
+                        Text(model.connection).foregroundStyle(Color.subtle).font(.system(size: 11.5))
+                    }
+                    Spacer()
+                    if model.connection != "Connected" && !model.preferences.bot.isEmpty {
+                        Button { model.reconnect() } label: { Image(systemName: "arrow.clockwise") }
+                            .help("Reconnect Slack").buttonStyle(.plain)
+                    }
+                }.padding(.horizontal, 19).padding(.vertical, 16)
+            }
+            .frame(width: 282)
+            .background(Color.rail)
+            Rectangle().fill(Color.hair).frame(width: 1)
+            Group {
+                if let selected = ordered.first(where: { $0.id == selection }) ?? ordered.first {
+                    TaskDetail(item: selected).id(selected.id)
+                } else if search.isEmpty {
+                    empty
+                } else {
+                    ContentUnavailableView.search(text: search)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.paper)
+        }
+        .foregroundStyle(Color.titleInk).tint(Color.violet)
+        .ignoresSafeArea(.container, edges: .top)
+        .onChange(of: ordered.map(\.id), initial: true) { _, ids in
+            if let selection, ids.contains(selection) { return }
+            selection = ids.first
+        }
+        .onMoveCommand { direction in
+            guard !searching, let selection, let i = ordered.firstIndex(where: { $0.id == selection }) else { return }
+            let next = i + (direction == .up ? -1 : direction == .down ? 1 : 0)
+            if ordered.indices.contains(next) { self.selection = ordered[next].id }
+        }
+        .background {
+            Button("Find a request") { searching = true }.keyboardShortcut("f", modifiers: .command).hidden()
+        }
     }
 
     private var empty: some View {
-        ContentUnavailableView {
+        VStack(spacing: 15) {
+            UnderstudyMark(size: 98)
+                .padding(.bottom, 12)
+                .background(RadialGradient(colors: [Color.violet.opacity(0.14), .clear],
+                                           center: .center, startRadius: 0, endRadius: 128)
+                    .frame(width: 260, height: 260))
             if model.preferences.bot.isEmpty {
-                Label("Ask your agent to finish setup", systemImage: "bubble.left.and.bubble.right")
-            } else if model.connection == "Connected" {
-                Label("Ready for the first request", systemImage: "tray")
-            } else {
-                Label("Waiting for Slack", systemImage: "network")
-            }
-        } description: {
-            if model.preferences.bot.isEmpty {
-                Text(model.problem ?? "Your personal agent can set up Slack on this Mac.")
-            } else if model.connection == "Connected" {
-                Text("Invite @\(model.preferences.name) to an internal Slack channel. Mention it there to start a task.")
-            } else {
-                Text(model.problem ?? "Connect to Slack to receive new requests.")
-            }
-        } actions: {
-            if model.preferences.bot.isEmpty {
+                Text("Let your agent set this up").font(.system(size: 25, weight: .semibold))
+                Text(model.problem ?? "Paste this request into your personal agent on this Mac.")
+                    .foregroundStyle(Color.subtle)
                 Button(promptCopied ? "Copied" : "Copy setup request") {
                     NSPasteboard.general.clearContents()
                     promptCopied = NSPasteboard.general.setString(
                         "Set up https://github.com/pfbyjy/understudy on this Mac, connect it to my Slack and check that it works.",
                         forType: .string)
                 }
-                .buttonStyle(.borderedProminent)
-                Button("Connect manually") { selection = .setup(.slack) }
-            } else if model.connection != "Connected" {
-                Button("Reconnect") { model.reconnect() }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                SettingsLink { Text("Connect manually") }.buttonStyle(.plain).foregroundStyle(Color.subtle)
+            } else {
+                Text(model.connection == "Connected" ? "Ready for requests" : "Waiting for Slack")
+                    .font(.system(size: 25, weight: .semibold))
+                Text(model.problem ?? "Mention @\(model.preferences.name) in a Slack channel to get started.")
+                    .foregroundStyle(Color.subtle)
             }
-        }
+        }.multilineTextAlignment(.center).padding(32)
     }
 }
