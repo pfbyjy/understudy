@@ -12,7 +12,7 @@ Your Mac or Mac mini runs the agents. Understudy saves completed steps and check
 
 Open Understudy. It asks each available agent for a short reply. This uses a small amount of your agent quota. The first agent that replies successfully in the list can coordinate. Choose **Connect Slack** and review Slack’s permissions. Once Slack connects, choose **Open Slack**.
 
-In the Mac window you can choose the coordinator and enable helpers. Codex and Antigravity use their local sign-ins. Claude Code needs an Anthropic API key in restricted mode. The circular arrow checks all three again. Changing the coordinator or turning off a helper pauses affected work.
+Choose one agent in **Coordinator**. Use the switches under **Helpers** for the other agents. When you change coordinators, the previous one turns off until you enable it again. Codex and Antigravity use their local sign-ins. Claude Code needs an Anthropic API key in restricted mode. The circular arrow checks all three again. Changing the coordinator or turning off a helper pauses affected work.
 
 Keep your Mac signed in, awake and online. You can close the window and use the menu bar. Choose **Open at login** if this Mac should start Understudy when you sign in.
 

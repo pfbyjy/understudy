@@ -116,7 +116,19 @@ final class Coordinator: ObservableObject {
         if start { reconnect() }
     }
 
-    func setAgents(lead: LocalAgent, helpers: Set<LocalAgent>) {
+    func chooseCoordinator(_ agent: LocalAgent) {
+        guard agent != preferences.lead else { return }
+        setAgents(lead: agent, helpers: preferences.helpers)
+    }
+
+    func setHelper(_ agent: LocalAgent, enabled: Bool) {
+        guard agent != preferences.lead, enabled != preferences.helpers.contains(agent) else { return }
+        var helpers = preferences.helpers
+        if enabled { helpers.insert(agent) } else { helpers.remove(agent) }
+        setAgents(lead: preferences.lead, helpers: helpers)
+    }
+
+    private func setAgents(lead: LocalAgent, helpers: Set<LocalAgent>) {
         let allowed = helpers.subtracting([lead])
         guard (lead == preferences.lead || agentChecks[lead] == .ready),
               allowed.subtracting(preferences.helpers).isSubset(of: readyAgents) else { return }

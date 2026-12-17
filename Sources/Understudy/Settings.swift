@@ -38,7 +38,7 @@ struct SetupView: View {
             }.padding(.horizontal, 3)
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Personal agents").font(.system(size: 13, weight: .semibold))
+                    Text(configured ? "Coordinator" : "Personal agents").font(.system(size: 13, weight: .semibold))
                     Spacer()
                     Button { Task { await model.refreshSetup() } } label: {
                         Image(systemName: "arrow.clockwise").frame(width: 23, height: 21)
@@ -47,8 +47,13 @@ struct SetupView: View {
                     .accessibilityLabel("Check agents again").buttonStyle(.plain)
                 }.padding(.horizontal, 3)
                 group {
-                    ForEach(LocalAgent.allCases) { agent in
-                        if agent != LocalAgent.allCases.first { Divider() }
+                    if configured {
+                        coordinatorPicker
+                        Divider()
+                        Text("Helpers").font(.system(size: 13, weight: .semibold))
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    ForEach(LocalAgent.allCases.filter { !configured || $0 != model.preferences.lead }) { agent in
                         agentRow(agent)
                     }
                 }
@@ -78,42 +83,63 @@ struct SetupView: View {
         }
     }
 
-    private func agentRow(_ agent: LocalAgent) -> some View {
-        let check = model.agentChecks[agent] ?? .checking
-        let current = model.preferences
-        let role = current.lead == agent ? "Coordinator" : current.helpers.contains(agent) ? "Helper" : "Off"
+    private var coordinatorPicker: some View {
+        let agent = model.preferences.lead
         return HStack(spacing: 11) {
+            AgentMark(agent: agent, size: 30)
+            Picker("Coordinator", selection: Binding(
+                get: { model.preferences.lead },
+                set: { model.chooseCoordinator($0) }
+            )) {
+                ForEach(LocalAgent.allCases) { choice in
+                    Text(choice.title).tag(choice).disabled(model.agentChecks[choice] != .ready)
+                }
+            }
+            .labelsHidden().frame(width: 153)
+            .disabled(model.checking)
+            .help("Choose the one agent that coordinates Slack requests")
+            Spacer()
+            readiness(agent)
+            keyButton(agent)
+        }
+    }
+
+    private func readiness(_ agent: LocalAgent) -> some View {
+        let check = model.agentChecks[agent] ?? .checking
+        return HStack(spacing: 5) {
+            if check == .checking {
+                ProgressView().controlSize(.mini)
+            } else if check == .ready {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.good)
+            }
+            Text(check.label)
+        }.font(.caption).foregroundStyle(Color.subtle)
+    }
+
+    @ViewBuilder private func keyButton(_ agent: LocalAgent) -> some View {
+        let check = model.agentChecks[agent]
+        if agent == .claude, check == .needsKey || check == .unavailable {
+            Button(model.hasClaudeKey ? "Update key…" : "Add key…") { editing = true }
+                .disabled(model.checking || busy)
+        }
+    }
+
+    private func agentRow(_ agent: LocalAgent) -> some View {
+        HStack(spacing: 11) {
             AgentMark(agent: agent, size: 30)
             VStack(alignment: .leading, spacing: 4) {
                 Text(agent.title).font(.system(size: 13, weight: .medium))
-                HStack(spacing: 5) {
-                    if check == .checking {
-                        ProgressView().controlSize(.mini)
-                    } else if check == .ready {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.good)
-                    }
-                    Text(check.label)
-                }.font(.caption).foregroundStyle(Color.subtle)
+                readiness(agent)
             }
             Spacer()
-            if agent == .claude, check == .needsKey || check == .unavailable {
-                Button(model.hasClaudeKey ? "Update key…" : "Add key…") { editing = true }
-                    .disabled(model.checking || busy)
-            }
+            keyButton(agent)
             if configured {
-                Picker(agent.title, selection: Binding(get: { role }, set: { value in
-                    var selected = current.helpers
-                    selected.remove(agent)
-                    if value == "Helper" { selected.insert(agent) }
-                    model.setAgents(lead: value == "Coordinator" ? agent : current.lead, helpers: selected)
-                })) {
-                    Text("Coordinator").tag("Coordinator").disabled(check != .ready)
-                    Text("Helper").tag("Helper").disabled(current.lead == agent || check != .ready)
-                    Text("Off").tag("Off").disabled(current.lead == agent)
-                }
-                .labelsHidden().frame(width: 119).controlSize(.regular)
-                .disabled(model.checking || (check != .ready && role == "Off"))
-                .help(current.lead == agent ? "Choose another coordinator to change this role." : "Set this agent’s role")
+                Toggle("Use \(agent.title) as a helper", isOn: Binding(
+                    get: { model.preferences.helpers.contains(agent) },
+                    set: { model.setHelper(agent, enabled: $0) }
+                ))
+                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                .disabled(model.checking || (model.agentChecks[agent] != .ready && !model.preferences.helpers.contains(agent)))
             }
         }
     }
