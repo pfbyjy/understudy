@@ -8,7 +8,7 @@ struct SlackEvent: Sendable, Codable, Equatable {
 private typealias Object = [String: Any]
 
 // Keep transport errors, signed socket URLs and API responses out of the UI and logs.
-private struct SlackError: LocalizedError {
+struct SlackError: LocalizedError {
     let message: String
     let retryAfter: Int
     var errorDescription: String? { message }
@@ -306,13 +306,16 @@ final class SlackClient: @unchecked Sendable {
     }
 
     func reply(team: String, channel: String, root: String, after notice: String,
-               user: String, bot: String) async throws -> SlackEvent? {
+               user: String, bot: String, ignoring: Set<String>) async throws -> SlackEvent? {
         let messages = try await thread(channel: channel, root: root, oldest: notice)
         // Do not scan past a different speaker, edit, attachment or unrelated exchange.
         guard let question = messages.first(where: { $0["ts"] as? String == notice }),
               question["user"] as? String == bot, question["edited"] == nil,
               question["thread_ts"] as? String == root, fromWorkspace(question, team: team),
-              let answer = messages.first(where: { ($0["ts"] as? String ?? "") > notice }),
+              let answer = messages.first(where: {
+                  guard let ts = $0["ts"] as? String, ts > notice else { return false }
+                  return !ignoring.contains("\(team)/\(channel)/\(ts)")
+              }),
               answer["type"] as? String == "message", answer["user"] as? String == user,
               answer["thread_ts"] as? String == root, answer["attachments"] == nil,
               let raw = answer["text"] as? String, !raw.contains("<@"), !raw.contains("<!"),

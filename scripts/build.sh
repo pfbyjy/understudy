@@ -6,8 +6,9 @@ export COPYFILE_DISABLE=1
 
 swift build -c release --product Understudy
 bin="$(swift build -c release --show-bin-path)"
-mkdir -p dist
-stage="$(mktemp -d dist/.package.XXXXXXXX)"
+output="${UNDERSTUDY_OUTPUT:-dist}"
+mkdir -p "$output"
+stage="$(mktemp -d "$output/.package.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 
 bundle="$stage/Understudy.app"
@@ -15,8 +16,11 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp -X "$bin/Understudy" "$bundle/Contents/MacOS/Understudy"
 chmod +x "$bundle/Contents/MacOS/Understudy"
 
-swift scripts/Icon.swift "$stage/Understudy.iconset"
-iconutil -c icns "$stage/Understudy.iconset" -o "$bundle/Contents/Resources/Understudy.icns"
+if [ ! -f .build/Understudy.icns ] || [ scripts/Icon.swift -nt .build/Understudy.icns ]; then
+    swift scripts/Icon.swift "$stage/Understudy.iconset"
+    iconutil -c icns "$stage/Understudy.iconset" -o .build/Understudy.icns
+fi
+cp -X .build/Understudy.icns "$bundle/Contents/Resources/Understudy.icns"
 cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -46,16 +50,17 @@ codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
 
 # Replace the last build only after signing the new one.
-if [ -e dist/Understudy.app ] || [ -L dist/Understudy.app ]; then
-    if [ -L dist/Understudy.app ] || [ "$(plutil -extract CFBundleIdentifier raw dist/Understudy.app/Contents/Info.plist)" != "app.understudy.Understudy" ]; then
-        echo "Move the other file at dist/Understudy.app before building." >&2
+destination="$output/Understudy.app"
+if [ -e "$destination" ] || [ -L "$destination" ]; then
+    if [ -L "$destination" ] || [ "$(plutil -extract CFBundleIdentifier raw "$destination/Contents/Info.plist")" != "app.understudy.Understudy" ]; then
+        echo "Move the other file at $destination before building." >&2
         exit 1
     fi
-    mv dist/Understudy.app "$stage/previous.app"
+    mv "$destination" "$stage/previous.app"
 fi
-if ! mv "$bundle" dist/Understudy.app; then
+if ! mv "$bundle" "$destination"; then
     trap - EXIT
     echo "Could not move the app. Build files are still in $stage." >&2
     exit 1
 fi
-echo "Built $PWD/dist/Understudy.app"
+echo "Built $destination"

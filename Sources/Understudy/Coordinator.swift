@@ -157,6 +157,7 @@ final class Coordinator: ObservableObject {
         work.phase = work.previous ?? .queued
         work.previous = nil
         work.delivery?.attempts = 0
+        work.checkAttempts = 0
         if !work.phase.closed && !work.phase.needsInput &&
             (work.lead != preferences.lead || work.steps.contains(where: { !preferences.helpers.contains($0.agent) })) {
             work.steps = []
@@ -218,7 +219,7 @@ final class Coordinator: ObservableObject {
         } else { matches = [] }
         if status || cmd == "status" {
             let summary = matches.prefix(12).map { work -> String in
-                let state = work.delivery == nil ? work.phase.rawValue : "Sending reply"
+                let state = work.delivery == nil || work.phase == .failed ? work.phase.rawValue : "Sending reply"
                 let next = work.steps.first(where: { $0.result == nil })?.agent.title
                 let agent = work.phase == .working ? next ?? work.lead.title : work.lead.title
                 let title = work.user == event.user ? "\n\(work.title)" : ""
@@ -288,7 +289,7 @@ final class Coordinator: ObservableObject {
            let minutes = Int(delay.1) {
             work.wake = Date().addingTimeInterval(Double(minutes * 60))
             work.phase = .scheduled
-            work.delivery = Delivery(text: "I’ll start in \(minutes) min. Ask for status here to check on it.")
+            work.delivery = Delivery(text: "I’ll start in \(minutes) min. Mention the app with “status” to check on it.")
         }
         replace(work, event: receipt)
         return ready
@@ -331,11 +332,19 @@ final class Coordinator: ObservableObject {
         let bot = preferences.bot
         do {
             if work.phase.needsInput && work.delivery == nil {
-                polls[id] = Date().addingTimeInterval(15)
+                let waiting = archive.items.filter { $0.phase.needsInput }.count
+                polls[id] = Date().addingTimeInterval(max(12, Double(waiting) * 4))
                 let respondent = work.phase == .approval ? owner : work.user
                 let answer = try await client.reply(team: work.team, channel: work.channel, root: work.root,
-                                                    after: work.cursor, user: respondent, bot: bot)
-                if let answer, valid(work) { receive(answer) }
+                                                    after: work.cursor, user: respondent, bot: bot,
+                                                    ignoring: Set(archive.events))
+                if let answer, valid(work) {
+                    let received = "\(answer.team)/\(answer.channel)/\(answer.ts)"
+                    receive(answer)
+                    if ready && !archive.events.contains(received) {
+                        commit { $0.events = Array(($0.events + [received]).suffix(4096)) }
+                    }
+                }
                 return
             }
             if work.phase == .queued || work.phase == .scheduled && work.delivery == nil {
@@ -343,9 +352,15 @@ final class Coordinator: ObservableObject {
                 work.phase = .planning
                 record(work)
             }
-            guard let source = work.sources.last, try await client.current(source, bot: bot) else {
-                throw Notice("The original request changed or is no longer available.")
+            guard !work.sources.isEmpty else { throw Notice("Missing request.") }
+            for source in work.sources {
+                guard valid(work) else { return }
+                guard try await client.current(source, bot: bot) else {
+                    throw Notice("An earlier request changed. Start a new thread.")
+                }
             }
+            work.checkAttempts = 0
+            work.retryDate = nil
             guard valid(work) else { return }
             if let delivery = work.delivery {
                 let ts = try await client.post(channel: work.channel, root: work.root, text: delivery.text,
@@ -421,7 +436,10 @@ final class Coordinator: ObservableObject {
                 problem = "Could not check a reply. Mention the app in that thread to continue."
                 return
             }
-            if let delivery = work.delivery, delivery.attempts < 3 && !(error is Notice) {
+            if let slackError = error as? SlackError, work.delivery == nil, work.checkAttempts < 3 {
+                work.checkAttempts += 1
+                work.retryDate = Date().addingTimeInterval(Double(max(slackError.retryAfter, 10 * work.checkAttempts)))
+            } else if let delivery = work.delivery, delivery.attempts < 3 && !(error is Notice) {
                 work.delivery?.attempts += 1
                 work.retryDate = Date().addingTimeInterval([10.0, 30, 90][delivery.attempts])
             } else {
@@ -429,8 +447,8 @@ final class Coordinator: ObservableObject {
                 work.phase = .failed
                 work.retryDate = nil
                 work.note("Understudy", error.localizedDescription)
-                if error is LocalAgent.Failure, let source = work.sources.last {
-                    notify(source, "I stopped before I could finish. Ask the Mac owner to check Understudy, then reply with “resume”.")
+                if let source = work.sources.last {
+                    notify(source, "I stopped before I could finish. Ask the Mac owner to check Understudy, then mention the app with “resume”.")
                 }
             }
             record(work)

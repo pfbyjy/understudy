@@ -38,6 +38,7 @@ struct Work: Identifiable, Codable {
     var previous: Phase?
     var sources: [SlackEvent] = []
     var retryDate: Date?
+    var checkAttempts = 0
     let team: String
     let channel: String
     let root: String
